@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-08
+
+### 变更
+
+- 通知页计数样式调整为中性风格，移除未使用的 `CountBadge` 组件。
+
+### 修复
+
+- 修复 IAAA 公钥轮换后登录失败（`E01`）的问题：解析 `getPublicKey.do` 返回的 `version` 并在 `/iaaa/oauthlogin.do` 提交 `keyVersion`。
+
 ## [1.0.1] - 2026-10-21
 
 ### 新增
@@ -54,6 +64,7 @@
 - iOS 端导出为 TS（受 AVFoundation 限制），macOS 导出 MP4。
 - 暂不支持 Widget、后台推送、新公告实时提醒、多文件提交、小组作业和在线测试。
 
-[Unreleased]: https://github.com/illusionaries/swiftboard/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/illusionaries/swiftboard/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/illusionaries/swiftboard/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/illusionaries/swiftboard/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/illusionaries/swiftboard/releases/tag/v1.0.0
