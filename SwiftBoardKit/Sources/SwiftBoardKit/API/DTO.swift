@@ -156,6 +156,7 @@ struct UserGradesDTO: Decodable {
 struct IAAAPublicKeyDTO: Decodable {
     let success: Bool
     let key: String
+    let version: String?
 }
 
 struct IAAALoginDTO: Decodable {

@@ -89,6 +89,37 @@ struct RSATests {
         let data = Data(base64Encoded: encrypted)
         #expect(data?.count == 256)
     }
+
+    @Test func decodesPublicKeyWithVersion() throws {
+        let json = """
+        {"success":true,"key":"-----BEGIN PUBLIC KEY-----\\nABC\\n-----END PUBLIC KEY-----","version":"202612"}
+        """
+        let dto = try JSONDecoder().decode(IAAAPublicKeyDTO.self, from: Data(json.utf8))
+        #expect(dto.success)
+        #expect(dto.version == "202612")
+    }
+
+    @Test func includesKeyVersionInLoginFields() {
+        let withVersion = IAAAClient.loginFormFields(
+            username: "2400000000",
+            encryptedPassword: "ENC",
+            keyVersion: "202612",
+            randCode: "",
+            smsCode: "",
+            otpCode: ""
+        )
+        #expect(withVersion.contains { $0.0 == "keyVersion" && $0.1 == "202612" })
+
+        let withoutVersion = IAAAClient.loginFormFields(
+            username: "2400000000",
+            encryptedPassword: "ENC",
+            keyVersion: nil,
+            randCode: "",
+            smsCode: "",
+            otpCode: ""
+        )
+        #expect(!withoutVersion.contains { $0.0 == "keyVersion" })
+    }
 }
 
 @Suite("Course model")

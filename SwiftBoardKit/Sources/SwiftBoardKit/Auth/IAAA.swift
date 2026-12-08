@@ -64,16 +64,14 @@ public struct IAAAClient: Sendable {
 
         let loginRequest = HTTPRequest.form(
             url: base.appendingPathComponent("/iaaa/oauthlogin.do"),
-            fields: [
-                ("appid", "blackboard"),
-                ("userName", trimmedUser),
-                ("password", encryptedPassword),
-                ("randCode", randCode),
-                ("smsCode", smsCode),
-                ("otpCode", otpCode),
-                ("remTrustChk", "false"),
-                ("redirUrl", Self.campusLoginURL)
-            ],
+            fields: Self.loginFormFields(
+                username: trimmedUser,
+                encryptedPassword: encryptedPassword,
+                keyVersion: key.version,
+                randCode: randCode,
+                smsCode: smsCode,
+                otpCode: otpCode
+            ),
             headers: [
                 "Referer": oauthURL.absoluteString,
                 "Origin": "https://iaaa.pku.edu.cn"
@@ -94,6 +92,32 @@ public struct IAAAClient: Sendable {
         let code = result.errors?.code
         let message = result.errors?.msg ?? "登录失败，请检查学号和密码"
         throw APIError.login(message: Self.friendlyMessage(code: code, serverMessage: message), code: code)
+    }
+
+    static func loginFormFields(
+        username: String,
+        encryptedPassword: String,
+        keyVersion: String?,
+        randCode: String,
+        smsCode: String,
+        otpCode: String
+    ) -> [(String, String)] {
+        var fields: [(String, String)] = [
+            ("appid", "blackboard"),
+            ("userName", username),
+            ("password", encryptedPassword)
+        ]
+        if let keyVersion, !keyVersion.isEmpty {
+            fields.append(("keyVersion", keyVersion))
+        }
+        fields.append(contentsOf: [
+            ("randCode", randCode),
+            ("smsCode", smsCode),
+            ("otpCode", otpCode),
+            ("remTrustChk", "false"),
+            ("redirUrl", Self.campusLoginURL)
+        ])
+        return fields
     }
 
     static func friendlyMessage(code: String?, serverMessage: String) -> String {
