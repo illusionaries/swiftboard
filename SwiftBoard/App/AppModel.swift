@@ -22,11 +22,17 @@ final class AppModel {
 
     private(set) var phase: Phase = .booting
     private(set) var profile: UserProfile?
-    private(set) var courses: [Course] = []
+    private(set) var courses: [Course] = [] {
+        didSet {
+            coursesByID = Dictionary(uniqueKeysWithValues: courses.map { ($0.id, $0) })
+        }
+    }
+    private(set) var coursesByID: [String: Course] = [:]
     private(set) var terms: [AcademicTerm] = []
     private(set) var announcements: [Announcement] = []
     private(set) var deadlines: [Deadline] = []
     private(set) var grades: [String: CourseGrade] = [:]
+    private(set) var gradeErrors: [String: String] = [:]
     private(set) var gradesLoading: Set<String> = []
     private(set) var lastUpdated: Date?
     private(set) var isRefreshing = false
@@ -100,11 +106,20 @@ final class AppModel {
     }
 
     func course(id: String) -> Course? {
-        courses.first { $0.id == id }
+        coursesByID[id]
     }
 
     func announcementCount(for courseID: String) -> Int {
         announcementsCache[courseID]?.count ?? 0
+    }
+
+    func upcomingDeadlineCount(for courseID: String) -> Int {
+        upcomingDeadlines.filter { $0.courseID == courseID }.count
+    }
+
+    var urgentDeadlineCount: Int {
+        let cutoff = Date().addingTimeInterval(48 * 3600)
+        return upcomingDeadlines.filter { $0.dueDate <= cutoff }.count
     }
 
     // MARK: - Lifecycle
@@ -241,6 +256,7 @@ final class AppModel {
         announcements = []
         deadlines = []
         grades = [:]
+        gradeErrors = [:]
         announcementsCache = [:]
         contentCache = [:]
         hasCachedData = false
@@ -313,7 +329,8 @@ final class AppModel {
                         title: column.name,
                         dueDate: due,
                         possible: column.possible > 0 ? column.possible : nil,
-                        colorIndex: course.colorIndex
+                        colorIndex: course.colorIndex,
+                        contentID: column.contentID
                     )
                 )
             }
@@ -353,13 +370,18 @@ final class AppModel {
         }
         if gradesLoading.contains(course.id) { return grades[course.id] }
         gradesLoading.insert(course.id)
+        gradeErrors[course.id] = nil
         defer { gradesLoading.remove(course.id) }
         do {
             let grade = try await client.blackboard.courseGrade(courseID: course.id)
             grades[course.id] = grade
+            gradeErrors[course.id] = nil
             return grade
         } catch {
-            present(error: error)
+            if !error.isRequestCancellation {
+                gradeErrors[course.id] = error.localizedDescription
+                present(error: error)
+            }
             return grades[course.id]
         }
     }
@@ -367,16 +389,32 @@ final class AppModel {
     func loadAllGrades(force: Bool = false) async {
         let targets = currentCourses.filter { force || grades[$0.id] == nil }
         guard !targets.isEmpty else { return }
-        for course in targets { gradesLoading.insert(course.id) }
+        for course in targets {
+            gradesLoading.insert(course.id)
+            gradeErrors[course.id] = nil
+        }
         let client = client
-        await withTaskGroup(of: (String, CourseGrade?).self) { group in
+        await withTaskGroup(of: (String, Result<CourseGrade, Error>).self) { group in
             for course in targets {
                 group.addTask {
-                    (course.id, try? await client.blackboard.courseGrade(courseID: course.id))
+                    do {
+                        let grade = try await client.blackboard.courseGrade(courseID: course.id)
+                        return (course.id, .success(grade))
+                    } catch {
+                        return (course.id, .failure(error))
+                    }
                 }
             }
-            for await (courseID, grade) in group {
-                if let grade { grades[courseID] = grade }
+            for await (courseID, result) in group {
+                switch result {
+                case .success(let grade):
+                    grades[courseID] = grade
+                    gradeErrors[courseID] = nil
+                case .failure(let error):
+                    if !error.isRequestCancellation {
+                        gradeErrors[courseID] = error.localizedDescription
+                    }
+                }
                 gradesLoading.remove(courseID)
             }
         }
@@ -446,10 +484,23 @@ final class AppModel {
         announcements = []
         deadlines = []
         grades = [:]
+        gradeErrors = [:]
         announcementsCache = [:]
         contentCache = [:]
         hasCachedData = false
         lastUpdated = nil
+    }
+
+    /// Clears secondary caches and refreshes from the network without wiping
+    /// visible courses/feeds if the device is offline.
+    func clearCacheAndRefresh() async {
+        announcementsCache = [:]
+        contentCache = [:]
+        grades = [:]
+        gradeErrors = [:]
+        try? FileManager.default.removeItem(at: cacheURL)
+        hasCachedData = false
+        await refreshAll()
     }
 
     #if DEBUG
@@ -498,6 +549,7 @@ final class AppModel {
     // MARK: - Errors
 
     func present(error: Error) {
+        if error.isRequestCancellation { return }
         if let api = error as? APIError {
             switch api {
             case .notAuthenticated:
@@ -520,5 +572,14 @@ extension JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
+    }
+}
+
+extension Error {
+    var isRequestCancellation: Bool {
+        if self is CancellationError { return true }
+        if let api = self as? APIError, api.isCancellation { return true }
+        if let urlError = self as? URLError, urlError.code == .cancelled { return true }
+        return false
     }
 }

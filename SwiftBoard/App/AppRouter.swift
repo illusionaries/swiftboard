@@ -8,6 +8,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case courses
     case announcements
     case grades
+    case downloads
     case settings
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .courses: "课程"
         case .announcements: "通知"
         case .grades: "成绩"
+        case .downloads: "离线回放"
         case .settings: "我的"
         }
     }
@@ -28,6 +30,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .courses: "我的课程"
         case .announcements: "课程通知"
         case .grades: "成绩"
+        case .downloads: "离线回放"
         case .settings: "设置"
         }
     }
@@ -38,6 +41,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .courses: "books.vertical"
         case .announcements: "megaphone"
         case .grades: "chart.bar.doc.horizontal"
+        case .downloads: "arrow.down.circle"
         case .settings: "person.crop.circle"
         }
     }
@@ -48,6 +52,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .courses: "books.vertical.fill"
         case .announcements: "megaphone.fill"
         case .grades: "chart.bar.doc.horizontal.fill"
+        case .downloads: "arrow.down.circle.fill"
         case .settings: "person.crop.circle.fill"
         }
     }
@@ -85,19 +90,57 @@ enum AppRoute: Hashable {
 @Observable
 final class AppRouter {
     var section: AppSection = .home
+    var activeCourseID: String?
+    var lastCourseTab: CourseTab = .content
     var homePath = NavigationPath()
     var coursesPath = NavigationPath()
     var announcementsPath = NavigationPath()
     var gradesPath = NavigationPath()
+    var downloadsPath = NavigationPath()
     var settingsPath = NavigationPath()
 
-    func openCourse(_ course: Course, tab: CourseTab = .content) {
+    func openCourse(_ course: Course, tab: CourseTab? = nil) {
+        let resolvedTab = tab ?? lastCourseTab
+        lastCourseTab = resolvedTab
         section = .courses
+        activeCourseID = course.id
         coursesPath = NavigationPath()
-        coursesPath.append(AppRoute.course(id: course.id, tab: tab))
+        coursesPath.append(AppRoute.course(id: course.id, tab: resolvedTab))
+    }
+
+    func openDeadline(courseID: String, contentID: String?, model: AppModel) {
+        section = .courses
+        activeCourseID = courseID
+        coursesPath = NavigationPath()
+        if let contentID, !contentID.isEmpty {
+            coursesPath.append(AppRoute.gradeContent(courseID: courseID, contentID: contentID))
+        } else if let course = model.course(id: courseID) {
+            coursesPath.append(AppRoute.course(id: course.id, tab: .grades))
+        }
+    }
+
+    func openDownloads() {
+        activeCourseID = nil
+        section = .downloads
+        downloadsPath = NavigationPath()
+    }
+
+    func popToRoot(_ section: AppSection) {
+        activeCourseID = nil
+        switch section {
+        case .home: homePath = NavigationPath()
+        case .courses: coursesPath = NavigationPath()
+        case .announcements: announcementsPath = NavigationPath()
+        case .grades: gradesPath = NavigationPath()
+        case .downloads: downloadsPath = NavigationPath()
+        case .settings: settingsPath = NavigationPath()
+        }
     }
 
     func show(_ section: AppSection) {
+        if section != .courses {
+            activeCourseID = nil
+        }
         self.section = section
     }
 
@@ -122,9 +165,7 @@ final class AppRouter {
             coursesPath = NavigationPath()
             coursesPath.append(AppRoute.gradeContent(courseID: parts[1], contentID: parts[2]))
         case "downloads":
-            section = .settings
-            settingsPath = NavigationPath()
-            settingsPath.append(AppRoute.downloads)
+            openDownloads()
         case "announcement":
             guard parts.count >= 2, let item = model.announcements.first(where: { $0.id == parts[1] }) else { return }
             section = .announcements

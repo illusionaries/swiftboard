@@ -12,6 +12,7 @@ struct AnnouncementRow: View {
                 .fill(Theme.courseColor(course?.colorIndex ?? 0))
                 .frame(width: 3)
                 .padding(.vertical, 2)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -27,7 +28,7 @@ struct AnnouncementRow: View {
                         .foregroundStyle(Theme.muted)
                 }
                 Text(announcement.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -40,55 +41,59 @@ struct AnnouncementRow: View {
                 }
             }
         }
-        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppRouter.self) private var router
+    @State private var showAllDeadlines = false
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 20) {
                     header(deadlineAction: deadlineAction(proxy: proxy))
 
-                if let error = model.loadError {
-                    ErrorBanner(message: error) {
-                        Task { await model.refreshAll() }
+                    if let error = model.loadError {
+                        ErrorBanner(message: error) {
+                            Task { await model.refreshAll() }
+                        }
                     }
-                }
 
-                if model.currentCourses.isEmpty && model.isRefreshing {
-                    LoadingRows(count: 4)
-                } else if model.currentCourses.isEmpty {
-                    EmptyStateView(
-                        symbol: "books.vertical",
-                        title: "还没有课程",
-                        message: "下拉刷新，或者前往教学网确认本学期选课。",
-                        actionTitle: "重新加载"
-                    ) {
-                        Task { await model.refreshAll() }
-                    }
-                } else {
-                    if !model.upcomingDeadlines.isEmpty {
-                        deadlineSection
-                    }
-                    announcementSection
-                    courseSection
+                    if model.currentCourses.isEmpty && model.isRefreshing {
+                        LoadingRows(count: 4)
+                    } else if model.currentCourses.isEmpty {
+                        EmptyStateView(
+                            symbol: "books.vertical",
+                            title: "还没有课程",
+                            message: "下拉刷新，或者前往教学网确认本学期选课。",
+                            actionTitle: "重新加载"
+                        ) {
+                            Task { await model.refreshAll() }
+                        }
+                    } else {
+                        if !model.upcomingDeadlines.isEmpty {
+                            deadlineSection
+                        }
+                        announcementSection
+                        courseSection
                     }
                 }
-                .padding(.horizontal, 26)
-                .padding(.top, 18)
-                .padding(.bottom, 48)
-                .frame(maxWidth: 1120, alignment: .leading)
+                .padding(.horizontal, Theme.Layout.pagePadding)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
+                .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
             .background(Theme.canvas)
             .refreshable { await model.refreshAll() }
         }
+        .sensoryFeedback(.success, trigger: model.lastUpdated)
         .navigationTitle("")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -98,11 +103,14 @@ struct HomeView: View {
                 Button {
                     Task { await model.refreshAll() }
                 } label: {
-                    if model.isRefreshing {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
+                    Group {
+                        if model.isRefreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
+                    .frame(width: 24, height: 24)
                 }
                 .help("刷新")
                 .accessibilityLabel("刷新")
@@ -124,32 +132,34 @@ struct HomeView: View {
 
     private func header(deadlineAction: (() -> Void)?) -> some View {
         ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0x741020), Color(hex: 0x9E1B32), Color(hex: 0xB93A4B)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Theme.heroGradient)
 
             GeometryReader { proxy in
                 Circle()
                     .fill(.white.opacity(0.06))
-                    .frame(width: proxy.size.width * 0.55)
-                    .offset(x: proxy.size.width * 0.06, y: -proxy.size.width * 0.28)
+                    .frame(width: proxy.size.width * 0.5)
+                    .offset(x: proxy.size.width * 0.08, y: -proxy.size.width * 0.28)
                 Circle()
                     .stroke(.white.opacity(0.08), lineWidth: 1)
-                    .frame(width: proxy.size.width * 0.38)
-                    .offset(x: proxy.size.width * 0.12, y: proxy.size.height * 0.55)
+                    .frame(width: proxy.size.width * 0.34)
+                    .offset(x: proxy.size.width * 0.14, y: proxy.size.height * 0.52)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(SBDate.headerDate())
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.white.opacity(0.74))
+                    if let updated = model.lastUpdated, !model.isRefreshing {
+                        Text("· 同步于 \(SBDate.relative(updated))")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.56))
+                            .lineLimit(1)
+                    }
                     Spacer()
                     if model.isRefreshing {
                         ProgressView().controlSize(.small).tint(.white)
@@ -157,20 +167,22 @@ struct HomeView: View {
                 }
 
                 Text("\(SBDate.greeting())，\(model.profile?.displayName ?? "同学")")
-                    .font(.system(size: 30, weight: .bold))
+                    .font(Theme.Typography.heroTitle)
                     .foregroundStyle(.white)
-                    .padding(.top, 8)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .padding(.top, 6)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
 
-                Text("\(model.currentTermName ?? "本学期") · \(model.currentCourses.count) 门课程")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.62))
-                    .padding(.top, 4)
+                if let term = model.currentTermName {
+                    Text(term)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.74))
+                        .padding(.top, 2)
+                }
 
-                Spacer(minLength: 18)
+                Spacer(minLength: 14)
 
-                HStack(spacing: 10) {
+                FlowLayout(spacing: 8, lineSpacing: 8) {
                     statPill(
                         icon: "books.vertical",
                         value: "\(model.currentCourses.count)",
@@ -181,6 +193,7 @@ struct HomeView: View {
                         icon: "clock",
                         value: "\(model.upcomingDeadlines.count)",
                         label: "待办",
+                        highlight: model.urgentDeadlineCount > 0,
                         action: deadlineAction
                     )
                     statPill(
@@ -191,32 +204,40 @@ struct HomeView: View {
                     )
                 }
             }
-            .padding(22)
+            .padding(18)
         }
-        .frame(height: 194)
-        .shadow(color: Theme.accentDeep.opacity(0.22), radius: 18, x: 0, y: 10)
+        .frame(minHeight: 152)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Theme.accentDeep.opacity(0.18), radius: 10, x: 0, y: 5)
     }
 
     private func statPill(
         icon: String,
         value: String,
         label: String,
+        highlight: Bool = false,
         action: (() -> Void)?
     ) -> some View {
         let content = HStack(spacing: 6) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.caption2.weight(.semibold))
             Text(value)
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(.white.opacity(0.75))
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 11)
         .padding(.vertical, 6)
-        .background(.white.opacity(0.12), in: Capsule())
+        .background(
+            highlight ? Color.white.opacity(0.24) : Color.white.opacity(0.13),
+            in: Capsule()
+        )
+        .overlay(
+            Capsule().strokeBorder(.white.opacity(highlight ? 0.30 : 0.12), lineWidth: 0.8)
+        )
         .contentShape(Capsule())
         .accessibilityLabel("\(value) \(label)")
 
@@ -236,23 +257,40 @@ struct HomeView: View {
     // MARK: - Deadlines
 
     private var deadlineSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let all = model.upcomingDeadlines
+        let visible = showAllDeadlines ? all : Array(all.prefix(4))
+        let hasMore = all.count > 4
+
+        return VStack(alignment: .leading, spacing: 12) {
             SectionHeader(
                 title: "即将截止",
-                subtitle: "未来 30 天 · 按截止时间排序",
-                actionTitle: nil,
-                action: nil
+                subtitle: nil,
+                actionTitle: hasMore ? (showAllDeadlines ? "收起" : "全部 \(all.count) 项") : nil,
+                showsChevron: false,
+                action: hasMore ? {
+                    withAnimation(.snappy(duration: 0.24)) {
+                        showAllDeadlines.toggle()
+                    }
+                } : nil
             )
             .id("home.deadlines")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 258), spacing: 12)], spacing: 12) {
-                ForEach(model.upcomingDeadlines.prefix(4)) { deadline in
-                    NavigationLink(value: AppRoute.course(id: deadline.courseID, tab: .grades)) {
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 264), spacing: 12)], spacing: 12) {
+                ForEach(visible) { deadline in
+                    NavigationLink(value: route(for: deadline)) {
                         DeadlineCard(deadline: deadline)
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
+    }
+
+    private func route(for deadline: Deadline) -> AppRoute {
+        if let contentID = deadline.contentID, !contentID.isEmpty {
+            return .gradeContent(courseID: deadline.courseID, contentID: contentID)
+        }
+        return .course(id: deadline.courseID, tab: .grades)
     }
 
     // MARK: - Announcements
@@ -263,32 +301,35 @@ struct HomeView: View {
                 title: "最新通知",
                 subtitle: model.feedLoading ? "正在同步…" : nil,
                 actionTitle: model.announcements.isEmpty ? nil : "全部",
+                isLoading: model.feedLoading && model.announcements.isEmpty,
                 action: { router.section = .announcements }
             )
 
-            if model.announcements.isEmpty {
-                Text(model.feedLoading ? "正在加载课程通知…" : "最近没有新的课程通知。")
+            if model.announcements.isEmpty && model.feedLoading {
+                LoadingRows(count: 3)
+            } else if model.announcements.isEmpty {
+                Text("最近没有新的课程通知。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 14)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(model.announcements.prefix(5).enumerated()), id: \.element.id) { index, announcement in
+                    let recent = Array(model.announcements.prefix(5))
+                    ForEach(recent) { announcement in
                         NavigationLink(value: AppRoute.announcement(announcement)) {
                             AnnouncementRow(
                                 announcement: announcement,
                                 course: model.course(id: announcement.courseID)
                             )
-                            .padding(.horizontal, 16)
                         }
                         .buttonStyle(.plain)
-                        if index < min(4, model.announcements.count - 1) {
-                            Divider().padding(.leading, 30)
+                        if announcement.id != recent.last?.id {
+                            Divider().padding(.leading, 28)
                         }
                     }
                 }
-                .cardSurface(padding: 0, radius: 18)
+                .cardSurface(padding: 0, radius: 14)
             }
         }
     }
@@ -304,12 +345,15 @@ struct HomeView: View {
                 action: { router.section = .courses }
             )
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 232, maximum: 360), spacing: 14)],
-                spacing: 14
+                columns: [GridItem(.adaptive(minimum: 220, maximum: 340), spacing: 12)],
+                spacing: 12
             ) {
                 ForEach(model.currentCourses) { course in
                     NavigationLink(value: AppRoute.course(id: course.id, tab: .content)) {
-                        CourseCard(course: course)
+                        CourseCard(
+                            course: course,
+                            pendingDeadlines: model.upcomingDeadlineCount(for: course.id)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -322,24 +366,23 @@ struct DeadlineCard: View {
     let deadline: Deadline
 
     private var tint: Color {
-        let interval = deadline.dueDate.timeIntervalSinceNow
-        if interval < 36 * 3600 { return Color(hex: 0xB3263B) }
-        if interval < 7 * 24 * 3600 { return Color(hex: 0xA06A24) }
-        return Theme.courseColor(deadline.colorIndex)
+        let base = SBDate.dueTint(deadline.dueDate)
+        return base == Theme.muted ? Theme.courseColor(deadline.colorIndex) : base
     }
 
     var body: some View {
         HStack(spacing: 13) {
             VStack(spacing: 1) {
                 Text(SBDate.dayNumber(deadline.dueDate))
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.title2.bold())
                     .monospacedDigit()
                 Text(SBDate.month(deadline.dueDate))
                     .font(.caption2)
             }
             .foregroundStyle(tint)
-            .frame(width: 52, height: 56)
-            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(width: 54, height: 56)
+            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(deadline.courseName)
@@ -347,22 +390,33 @@ struct DeadlineCard: View {
                     .foregroundStyle(tint)
                     .lineLimit(1)
                 Text(deadline.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                Text(SBDate.dueDescription(deadline.dueDate))
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
+                HStack(spacing: 6) {
+                    Text(SBDate.dueDescription(deadline.dueDate))
+                        .foregroundStyle(SBDate.dueTint(deadline.dueDate))
+                    Text("·")
+                        .foregroundStyle(Theme.muted)
+                        .accessibilityHidden(true)
+                    Text(SBDate.time(deadline.dueDate))
+                        .foregroundStyle(Theme.muted)
+                }
+                .font(.caption2)
+                .lineLimit(1)
             }
             Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .padding(13)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Theme.stroke, lineWidth: 0.8)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .leading)
+        .cardSurface(padding: 0, radius: 14, style: .flat)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(deadline.courseName)，\(deadline.title)，\(SBDate.dateTime(deadline.dueDate))，\(SBDate.dueDescription(deadline.dueDate))")
     }
 }

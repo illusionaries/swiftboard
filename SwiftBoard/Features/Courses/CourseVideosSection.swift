@@ -3,6 +3,7 @@ import SwiftBoardKit
 
 struct CourseVideosSection: View {
     let course: Course
+    var refreshTrigger: Int = 0
 
     @Environment(AppModel.self) private var model
     @State private var videos: [CourseVideo]?
@@ -17,6 +18,7 @@ struct CourseVideosSection: View {
                 subtitle: videos.map { "\($0.count) 节课" },
                 actionTitle: "刷新",
                 showsChevron: false,
+                isLoading: isLoading && videos != nil,
                 action: { Task { await load(force: true) } }
             )
 
@@ -34,20 +36,14 @@ struct CourseVideosSection: View {
                 )
             } else if let videos {
                 VStack(spacing: 0) {
-                    ForEach(Array(videos.enumerated()), id: \.element.id) { index, video in
-                        Button {
-                            selectedVideo = video
-                        } label: {
-                            videoRow(video)
-                        }
-                        .buttonStyle(.plain)
-
-                        if index < videos.count - 1 {
-                            Divider().padding(.leading, 66)
+                    ForEach(videos) { video in
+                        videoRow(video)
+                        if video.id != videos.last?.id {
+                            Divider().padding(.leading, 60)
                         }
                     }
                 }
-                .cardSurface(padding: 0, radius: 18)
+                .cardSurface(padding: 0, radius: 14)
 
                 Text("回放由北大在线课堂提供，仅对已选课同学开放，请勿传播。")
                     .font(.caption2)
@@ -55,7 +51,14 @@ struct CourseVideosSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: course.id) { await load() }
+        .task(id: course.id) {
+            videos = nil
+            errorMessage = nil
+            await load(force: false)
+        }
+        .onChange(of: refreshTrigger) { _, _ in
+            Task { await load(force: true) }
+        }
         .sheet(item: $selectedVideo) { video in
             VideoPlayerSheet(video: video, course: course)
                 .environment(model)
@@ -63,48 +66,104 @@ struct CourseVideosSection: View {
     }
 
     private func videoRow(_ video: CourseVideo) -> some View {
-        HStack(spacing: 12) {
-            IconTile(symbol: "play.fill", tint: Theme.accent, size: 40)
+        let downloadState = model.replayDownloads.state(for: video.id)
+        let isDownloaded = model.replayDownloads.item(for: video.id) != nil
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(video.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button {
+                    selectedVideo = video
+                } label: {
+                    HStack(spacing: 12) {
+                        IconTile(symbol: "play.fill", tint: Theme.accent, size: 40)
 
-                HStack(spacing: 6) {
-                    if !video.time.isEmpty {
-                        Text(video.time)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(video.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            HStack(spacing: 6) {
+                                if !video.time.isEmpty {
+                                    Text(video.time)
+                                }
+                                if !video.time.isEmpty && !video.teacher.isEmpty {
+                                    Text("·").accessibilityHidden(true)
+                                }
+                                if !video.teacher.isEmpty {
+                                    Text(video.teacher)
+                                }
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
                     }
-                    if !video.time.isEmpty && !video.teacher.isEmpty {
-                        Text("·")
-                    }
-                    if !video.teacher.isEmpty {
-                        Text(video.teacher)
-                    }
+                    .contentShape(Rectangle())
                 }
-                .font(.caption2)
-                .foregroundStyle(Theme.muted)
-                .lineLimit(1)
+                .buttonStyle(.plain)
+
+                if case .downloading(let completed, let total) = downloadState {
+                    HStack(spacing: 6) {
+                        Text(total > 0 ? "\(Int(Double(completed) / Double(total) * 100))%" : "下载中")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.accent)
+                        Button {
+                            model.replayDownloads.cancel(videoID: video.id)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("取消下载")
+                    }
+                } else {
+                    if isDownloaded {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.success)
+                            .help("已下载到离线回放")
+                            .accessibilityLabel("已下载")
+                    } else {
+                        Button {
+                            model.replayDownloads.startDownload(
+                                video: video,
+                                course: course,
+                                service: model.client.blackboard.videos
+                            )
+                        } label: {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("下载离线回放")
+                        .accessibilityLabel("下载 \(video.title)")
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
 
-            Spacer(minLength: 4)
-
-            if model.replayDownloads.item(for: video.id) != nil {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityLabel("已下载")
+            if case .downloading = downloadState, let state = downloadState {
+                ProgressView(value: state.progress)
+                    .tint(Theme.accent)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
-
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
     }
 
     private func load(force: Bool = false) async {
@@ -124,6 +183,7 @@ struct CourseVideosSection: View {
             }
             #endif
         } catch {
+            if error.isRequestCancellation { return }
             if let api = error as? APIError, case .notAuthenticated = api {
                 model.expireSession()
             }

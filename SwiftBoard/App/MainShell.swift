@@ -42,7 +42,7 @@ struct SplitShell: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 232, ideal: 258, max: 300)
+                .navigationSplitViewColumnWidth(min: 224, ideal: 248, max: 290)
         } detail: {
             SectionDetail(section: router.section)
         }
@@ -51,13 +51,26 @@ struct SplitShell: View {
 }
 
 struct CompactShell: View {
+    @Environment(AppModel.self) private var model
     @Environment(AppRouter.self) private var router
 
     var body: some View {
         @Bindable var router = router
-        TabView(selection: $router.section) {
+        let selection = Binding<AppSection>(
+            get: { router.section == .downloads ? .settings : router.section },
+            set: { newSection in
+                if router.section == newSection {
+                    router.popToRoot(newSection)
+                } else {
+                    router.show(newSection)
+                }
+            }
+        )
+
+        TabView(selection: selection) {
             SectionStack(section: .home, path: $router.homePath)
                 .tabItem { Label("首页", systemImage: router.section == .home ? "house.fill" : "house") }
+                .badge(model.urgentDeadlineCount)
                 .tag(AppSection.home)
 
             SectionStack(section: .courses, path: $router.coursesPath)
@@ -82,113 +95,227 @@ struct CompactShell: View {
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppRouter.self) private var router
+    @State private var hoveredKey: String?
+
+    private var activeReplayDownloads: Int {
+        model.replayDownloads.states.values.filter(\.isActive).count
+    }
 
     var body: some View {
-        List {
-            Section {
-                row(.home)
-                row(.courses)
-                row(.announcements)
-                row(.grades)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                navRow(.home)
+                navRow(.courses)
+                navRow(.announcements)
+                navRow(.grades)
+                navRow(.downloads)
 
-            Section {
-                row(.settings)
+                if !model.currentCourses.isEmpty {
+                    Text(model.currentTermName ?? "本学期课程")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 16)
+                        .padding(.bottom, 4)
+
+                    ForEach(model.currentCourses) { course in
+                        courseRow(course)
+                    }
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .background(
-            LinearGradient(
-                colors: [Theme.canvas, Theme.canvas.opacity(0.94)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        .background(Theme.canvas)
         .navigationTitle("SwiftBoard")
         .safeAreaInset(edge: .bottom) {
             SidebarProfile()
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+                .padding(.top, 4)
+                .background(Theme.canvas)
         }
     }
 
-    private func row(_ section: AppSection) -> some View {
-        let selected = router.section == section
+    private func navRow(_ section: AppSection) -> some View {
+        // When a specific course is active in the sidebar, highlight that course instead of "我的课程".
+        let selected = router.section == section && !(section == .courses && router.activeCourseID != nil)
+        let key = "section.\(section.rawValue)"
+        let hovered = hoveredKey == key
+
         return Button {
-            router.section = section
+            if router.section == section {
+                router.popToRoot(section)
+            } else {
+                router.show(section)
+            }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: selected ? section.selectedIcon : section.icon)
-                    .frame(width: 20)
+                    .font(.subheadline)
+                    .frame(width: 18)
                     .foregroundStyle(selected ? Theme.accent : .secondary)
                 Text(section.sidebarTitle)
-                    .foregroundStyle(.primary)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : .primary)
                 Spacer(minLength: 4)
-                if section == .announcements, !model.announcements.isEmpty {
-                    Text("\(model.announcements.count)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                if section == .grades, !model.currentCourses.isEmpty {
-                    Text("\(model.currentCourses.count)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+                trailingBadge(for: section)
             }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
             .background(
-                selected ? Theme.accent.opacity(0.11) : Color.clear,
+                selected
+                    ? Theme.accent.opacity(0.11)
+                    : (hovered ? Theme.subtleFill : Color.clear),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
-        .listRowBackground(Color.clear)
+        .onHover { isHovering in
+            hoveredKey = isHovering ? key : (hoveredKey == key ? nil : hoveredKey)
+        }
+    }
+
+    @ViewBuilder
+    private func trailingBadge(for section: AppSection) -> some View {
+        switch section {
+        case .home where model.urgentDeadlineCount > 0:
+            Text("\(model.urgentDeadlineCount)")
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Theme.danger, in: Capsule())
+        case .announcements where !model.announcements.isEmpty:
+            Text("\(model.announcements.count)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        case .grades where !model.currentCourses.isEmpty:
+            Text("\(model.currentCourses.count)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        case .downloads:
+            if activeReplayDownloads > 0 {
+                ProgressView().controlSize(.mini)
+            } else if !model.replayDownloads.items.isEmpty {
+                Text("\(model.replayDownloads.items.count)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func courseRow(_ course: Course) -> some View {
+        let selected = router.section == .courses && router.activeCourseID == course.id
+        let key = "course.\(course.id)"
+        let hovered = hoveredKey == key
+        let pending = model.upcomingDeadlineCount(for: course.id)
+
+        return Button {
+            router.openCourse(course)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: selected ? "book.closed.fill" : "book.closed")
+                    .font(.caption)
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Theme.accent : .secondary)
+                Text(course.title)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : .primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if pending > 0 {
+                    Text("\(pending)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.warning)
+                }
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .background(
+                selected
+                    ? Theme.accent.opacity(0.11)
+                    : (hovered ? Theme.subtleFill : Color.clear),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hoveredKey = isHovering ? key : (hoveredKey == key ? nil : hoveredKey)
+        }
     }
 }
 
 struct SidebarProfile: View {
     @Environment(AppModel.self) private var model
     @Environment(AppRouter.self) private var router
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     var body: some View {
         Group {
             if let profile = model.profile {
                 Button {
-                    router.section = .settings
+                    #if os(macOS)
+                    openSettings()
+                    #else
+                    router.show(.settings)
+                    #endif
                 } label: {
                     HStack(spacing: 10) {
-                        AvatarView(initials: profile.initials, size: 34)
-                        VStack(alignment: .leading, spacing: 1) {
+                        AvatarView(initials: profile.initials, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(profile.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text(profile.userName)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(model.isRefreshing ? Theme.warning : Theme.success)
+                                    .frame(width: 6, height: 6)
+                                Text(syncLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                        Image(systemName: "gearshape")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(9)
-                    .background(Theme.card.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Theme.card.opacity(0.86), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Theme.stroke, lineWidth: 0.8)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                .help("打开设置")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(profile.displayName)，\(syncLabel)，打开设置")
             }
         }
+    }
+
+    private var syncLabel: String {
+        if model.isRefreshing { return "正在同步…" }
+        if let updated = model.lastUpdated { return "同步于 \(SBDate.relative(updated))" }
+        return model.profile?.userName ?? ""
     }
 }
 
@@ -207,6 +334,8 @@ struct SectionDetail: View {
             SectionStack(section: .announcements, path: $router.announcementsPath)
         case .grades:
             SectionStack(section: .grades, path: $router.gradesPath)
+        case .downloads:
+            SectionStack(section: .downloads, path: $router.downloadsPath)
         case .settings:
             SectionStack(section: .settings, path: $router.settingsPath)
         }
@@ -237,6 +366,8 @@ struct SectionStack: View {
             AnnouncementsView()
         case .grades:
             GradesView()
+        case .downloads:
+            ReplayDownloadsView()
         case .settings:
             SettingsView()
         }
@@ -252,6 +383,7 @@ struct RouteDestination: View {
         case .course(let id, let tab):
             if let course = model.course(id: id) {
                 CourseDetailView(course: course, initialTab: tab)
+                    .id(course.id)
             } else {
                 EmptyStateView(symbol: "questionmark.folder", title: "找不到这门课程", message: "它可能已从教学网移除。")
             }

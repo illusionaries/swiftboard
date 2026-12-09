@@ -48,7 +48,7 @@ final class DeadlineNotificationCenter {
         }
         Self.cachedAuthorization = authorizationStatus
 
-        guard authorizationStatus == .authorized || authorizationStatus == .provisional else {
+        guard isAuthorizedStatus(authorizationStatus) else {
             UserDefaults.standard.set(false, forKey: Self.enabledKey)
             return false
         }
@@ -62,26 +62,38 @@ final class DeadlineNotificationCenter {
         guard Self.isEnabled else { return }
         let settings = await center.notificationSettings()
         authorizationStatus = settings.authorizationStatus
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+        guard isAuthorizedStatus(settings.authorizationStatus) else {
             return
         }
 
-        await removeScheduled()
+        await removePendingScheduled()
 
-        var scheduled = 0
         let now = Date()
+        struct Candidate {
+            let deadline: Deadline
+            let offset: TimeInterval
+            let fireDate: Date
+        }
+        var candidates: [Candidate] = []
         for deadline in deadlines where deadline.dueDate > now {
             for offset in [24 * 3600.0, 1 * 3600.0] {
                 let fireDate = deadline.dueDate.addingTimeInterval(-offset)
-                guard fireDate > now.addingTimeInterval(30) else { continue }
-                let request = UNNotificationRequest(
-                    identifier: "\(Self.identifierPrefix)\(deadline.id).\(Int(offset))",
-                    content: content(for: deadline, offset: offset),
-                    trigger: trigger(for: fireDate)
-                )
-                try? await center.add(request)
-                scheduled += 1
+                if fireDate > now.addingTimeInterval(30) {
+                    candidates.append(Candidate(deadline: deadline, offset: offset, fireDate: fireDate))
+                }
             }
+        }
+        // Respect iOS's 64 pending local notification cap by prioritizing the nearest 60.
+        candidates.sort { $0.fireDate < $1.fireDate }
+        var scheduled = 0
+        for candidate in candidates.prefix(60) {
+            let request = UNNotificationRequest(
+                identifier: "\(Self.identifierPrefix)\(candidate.deadline.id).\(Int(candidate.offset))",
+                content: content(for: candidate.deadline, offset: candidate.offset),
+                trigger: trigger(for: candidate.fireDate)
+            )
+            try? await center.add(request)
+            scheduled += 1
         }
         #if DEBUG
         print("[notifications] scheduled \(scheduled) reminders")
@@ -90,7 +102,7 @@ final class DeadlineNotificationCenter {
 
     func sendTestNotification() async {
         await refreshAuthorization()
-        guard authorizationStatus == .authorized || authorizationStatus == .provisional else { return }
+        guard isAuthorizedStatus(authorizationStatus) else { return }
 
         let content = UNMutableNotificationContent()
         content.title = "作业截止提醒"
@@ -114,13 +126,29 @@ final class DeadlineNotificationCenter {
         await removeScheduled()
     }
 
-    private func removeScheduled() async {
+    private func isAuthorizedStatus(_ status: UNAuthorizationStatus) -> Bool {
+        #if os(iOS)
+        return status == .authorized || status == .provisional || status == .ephemeral
+        #else
+        return status == .authorized || status == .provisional
+        #endif
+    }
+
+    private func removePendingScheduled() async {
         let pending = await center.pendingNotificationRequests()
         let identifiers = pending.map(\.identifier).filter { $0.hasPrefix(Self.identifierPrefix) }
         if !identifiers.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: identifiers)
         }
-        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    private func removeScheduled() async {
+        let pending = await center.pendingNotificationRequests()
+        let identifiers = pending.map(\.identifier).filter { $0.hasPrefix(Self.identifierPrefix) }
+        if !identifiers.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
     }
 
     private func content(for deadline: Deadline, offset: TimeInterval) -> UNMutableNotificationContent {
@@ -130,10 +158,14 @@ final class DeadlineNotificationCenter {
         content.body = "\(deadline.courseName) · \(deadline.title)\n截止 \(SBDate.monthDay(deadline.dueDate)) \(SBDate.time(deadline.dueDate))"
         content.sound = .default
         content.threadIdentifier = deadline.courseID
-        content.userInfo = [
+        var info: [String: Any] = [
             "deadlineID": deadline.id,
             "courseID": deadline.courseID
         ]
+        if let contentID = deadline.contentID {
+            info["contentID"] = contentID
+        }
+        content.userInfo = info
         return content
     }
 

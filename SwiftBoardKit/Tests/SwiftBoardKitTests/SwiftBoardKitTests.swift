@@ -196,3 +196,39 @@ struct ContentTests {
         #expect(text.contains("结束"))
     }
 }
+
+@Suite("Deadline")
+struct DeadlineTests {
+    @Test func decodesLegacySnapshotWithoutContentID() throws {
+        let legacyJSON = """
+        {
+          "id": "c1-HW1-1700000000",
+          "courseID": "c1",
+          "courseName": "高等数学",
+          "title": "HW1",
+          "dueDate": 1700000000,
+          "possible": 100,
+          "colorIndex": 2
+        }
+        """
+        let decoded = try JSONDecoder().decode(Deadline.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.courseID == "c1")
+        #expect(decoded.title == "HW1")
+        #expect(decoded.contentID == nil)
+    }
+
+    @Test func roundTripsContentID() throws {
+        let item = Deadline(
+            courseID: "c1",
+            courseName: "高等数学",
+            title: "HW2",
+            dueDate: Date(timeIntervalSince1970: 1_700_000_000),
+            possible: 100,
+            colorIndex: 1,
+            contentID: "_999_1"
+        )
+        let data = try JSONEncoder().encode(item)
+        let decoded = try JSONDecoder().decode(Deadline.self, from: data)
+        #expect(decoded.contentID == "_999_1")
+    }
+}

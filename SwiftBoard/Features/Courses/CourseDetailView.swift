@@ -5,8 +5,11 @@ struct CourseDetailView: View {
     let course: Course
 
     @Environment(AppModel.self) private var model
+    @Environment(AppRouter.self) private var router
     @Environment(\.openURL) private var openURL
     @State private var tab: CourseTab
+    @State private var refreshNonce = 0
+    @Namespace private var tabNamespace
 
     init(course: Course, initialTab: CourseTab = .content) {
         self.course = course
@@ -15,18 +18,36 @@ struct CourseDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 hero
                 tabSelector
                 tabContent
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 14)
-            .padding(.bottom, 44)
-            .frame(maxWidth: 1020, alignment: .leading)
+            .padding(.horizontal, Theme.Layout.pagePadding)
+            .padding(.top, 12)
+            .padding(.bottom, 36)
+            .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.canvas)
+        .refreshable {
+            refreshNonce += 1
+        }
+        .onAppear {
+            if router.activeCourseID != course.id {
+                router.activeCourseID = course.id
+            }
+            router.lastCourseTab = tab
+        }
+        .onChange(of: tab) { _, newTab in
+            router.lastCourseTab = newTab
+        }
+        .onDisappear {
+            if router.activeCourseID == course.id && router.coursesPath.isEmpty {
+                router.activeCourseID = nil
+            }
+        }
+        .sensoryFeedback(.selection, trigger: tab)
         .navigationTitle(course.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -47,18 +68,19 @@ struct CourseDetailView: View {
     // MARK: - Hero
 
     private var hero: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+        ZStack(alignment: .bottomTrailing) {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Theme.courseGradient(course.colorIndex))
 
             Text(String(course.title.prefix(1)))
-                .font(.system(size: 190, weight: .bold, design: .rounded))
+                .font(.system(size: 148, weight: .bold, design: .rounded))
                 .foregroundStyle(.white.opacity(0.08))
-                .offset(x: 26, y: 54)
+                .offset(x: 18, y: 38)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                     if let term = course.resolvedTermName {
                         chip(term, icon: "calendar")
                     }
@@ -68,46 +90,27 @@ struct CourseDetailView: View {
                     if course.role != .student {
                         chip(course.role.displayName, icon: "person.badge.key")
                     }
-                    Spacer()
                 }
 
-                Spacer(minLength: 20)
+                Spacer(minLength: 14)
 
                 Text(course.title)
-                    .font(.system(size: 30, weight: .bold))
+                    .font(Theme.Typography.heroTitle)
                     .foregroundStyle(.white)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.7)
-                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-
-                Text(course.isAvailable ? "课程进行中" : "课程已结束")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.58))
-                    .padding(.top, 8)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-
-            Button {
-                openURL(model.client.blackboard.coursePageURL(for: course))
-            } label: {
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.16), in: Circle())
-            }
-            .buttonStyle(.plain)
             .padding(18)
-            .help("在浏览器中打开")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .frame(height: 212)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(minHeight: 136)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
         }
-        .shadow(color: Theme.courseColors(course.colorIndex).1.opacity(0.22), radius: 18, y: 10)
+        .shadow(color: Theme.courseColors(course.colorIndex).1.opacity(0.18), radius: 10, y: 5)
     }
 
     private func chip(_ text: String, icon: String?) -> some View {
@@ -128,41 +131,49 @@ struct CourseDetailView: View {
     // MARK: - Tabs
 
     private var tabSelector: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(CourseTab.allCases) { item in
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { tab = item }
+                    withAnimation(.snappy(duration: 0.22)) { tab = item }
                 } label: {
                     Text(item.title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tab == item ? Theme.accent : Theme.muted)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
                         .background {
                             if tab == item {
-                                Capsule().fill(Theme.card)
-                                    .shadow(color: .black.opacity(0.06), radius: 4, y: 2)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.card)
+                                    .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "courseTabPill", in: tabNamespace)
                             }
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(tab == item ? [.isSelected] : [])
             }
         }
-        .padding(4)
-        .background(Theme.subtleFill, in: Capsule())
+        .padding(3)
+        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Theme.stroke, lineWidth: 0.8)
+        )
     }
 
     @ViewBuilder
     private var tabContent: some View {
         switch tab {
         case .content:
-            CourseContentSection(course: course)
+            CourseContentSection(course: course, refreshTrigger: refreshNonce)
         case .videos:
-            CourseVideosSection(course: course)
+            CourseVideosSection(course: course, refreshTrigger: refreshNonce)
         case .announcements:
-            CourseAnnouncementsSection(course: course)
+            CourseAnnouncementsSection(course: course, refreshTrigger: refreshNonce)
         case .grades:
-            CourseGradesSection(course: course)
+            CourseGradesSection(course: course, refreshTrigger: refreshNonce)
         case .info:
             CourseInfoSection(course: course)
         }
@@ -173,6 +184,7 @@ struct CourseDetailView: View {
 
 struct CourseContentSection: View {
     let course: Course
+    var refreshTrigger: Int = 0
     @Environment(AppModel.self) private var model
 
     @State private var items: [CourseContent] = []
@@ -186,6 +198,7 @@ struct CourseContentSection: View {
                 subtitle: items.isEmpty ? nil : "\(items.count) 个项目",
                 actionTitle: "刷新",
                 showsChevron: false,
+                isLoading: isLoading && !items.isEmpty,
                 action: { Task { await load(force: true) } }
             )
 
@@ -203,21 +216,27 @@ struct CourseContentSection: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    ForEach(items) { item in
                         NavigationLink(value: AppRoute.content(item)) {
                             ContentRow(content: item)
-                                .padding(.horizontal, 16)
                         }
                         .buttonStyle(.plain)
-                        if index < items.count - 1 {
-                            Divider().padding(.leading, 66)
+                        if item.id != items.last?.id {
+                            Divider().padding(.leading, 60)
                         }
                     }
                 }
-                .cardSurface(padding: 0, radius: 18)
+                .cardSurface(padding: 0, radius: 14)
             }
         }
-        .task(id: course.id) { await load() }
+        .task(id: course.id) {
+            items = []
+            errorMessage = nil
+            await load(force: false)
+        }
+        .onChange(of: refreshTrigger) { _, _ in
+            Task { await load(force: true) }
+        }
     }
 
     private func load(force: Bool = false) async {
@@ -228,7 +247,9 @@ struct CourseContentSection: View {
             items = try await model.contents(courseID: course.id, force: force)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if !error.isRequestCancellation {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -237,6 +258,7 @@ struct CourseContentSection: View {
 
 struct CourseAnnouncementsSection: View {
     let course: Course
+    var refreshTrigger: Int = 0
     @Environment(AppModel.self) private var model
 
     @State private var items: [Announcement] = []
@@ -250,6 +272,7 @@ struct CourseAnnouncementsSection: View {
                 subtitle: items.isEmpty ? nil : "\(items.count) 条",
                 actionTitle: "刷新",
                 showsChevron: false,
+                isLoading: isLoading && !items.isEmpty,
                 action: { Task { await load(force: true) } }
             )
 
@@ -267,21 +290,27 @@ struct CourseAnnouncementsSection: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    ForEach(items) { item in
                         NavigationLink(value: AppRoute.announcement(item)) {
                             AnnouncementRow(announcement: item, course: course, showsCourse: false)
-                                .padding(.horizontal, 16)
                         }
                         .buttonStyle(.plain)
-                        if index < items.count - 1 {
-                            Divider().padding(.leading, 16)
+                        if item.id != items.last?.id {
+                            Divider().padding(.leading, 14)
                         }
                     }
                 }
-                .cardSurface(padding: 0, radius: 18)
+                .cardSurface(padding: 0, radius: 14)
             }
         }
-        .task(id: course.id) { await load() }
+        .task(id: course.id) {
+            items = []
+            errorMessage = nil
+            await load(force: false)
+        }
+        .onChange(of: refreshTrigger) { _, _ in
+            Task { await load(force: true) }
+        }
     }
 
     private func load(force: Bool = false) async {
@@ -292,7 +321,9 @@ struct CourseAnnouncementsSection: View {
             items = try await model.announcements(for: course, force: force)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if !error.isRequestCancellation {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
@@ -302,6 +333,7 @@ struct CourseAnnouncementsSection: View {
 struct CourseInfoSection: View {
     let course: Course
     @Environment(AppModel.self) private var model
+    @Environment(AppRouter.self) private var router
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -320,19 +352,17 @@ struct CourseInfoSection: View {
                 infoRow("我的身份", course.role.displayName)
                 Divider().padding(.leading, 16)
                 infoRow("课程 ID", course.id)
-                Divider().padding(.leading, 16)
-                infoRow("状态", course.isAvailable ? "可访问" : "已结束")
-                Divider().padding(.leading, 16)
+                Divider().padding(.leading, 14)
 
                 Button {
                     openURL(model.client.blackboard.coursePageURL(for: course))
                 } label: {
                     HStack {
                         Text("在教学网中打开")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.medium))
                         Spacer()
                         Image(systemName: "arrow.up.right")
-                            .font(.caption)
+                            .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -360,5 +390,6 @@ struct CourseInfoSection: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
+        .accessibilityElement(children: .combine)
     }
 }

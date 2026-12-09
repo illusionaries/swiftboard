@@ -7,6 +7,7 @@ struct ReplayDownloadsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var sheet: ActiveSheet?
+    @State private var pendingDelete: ReplayDownload?
 
     private enum ActiveSheet: Identifiable {
         case play(ReplayDownload)
@@ -26,36 +27,45 @@ struct ReplayDownloadsView: View {
         }
     }
 
+    private var activeDownloads: [(String, ReplayDownloadCenter.DownloadState)] {
+        model.replayDownloads.states
+            .filter { $0.value.isActive }
+            .sorted { $0.key < $1.key }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if model.replayDownloads.items.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                if !activeDownloads.isEmpty {
+                    activeDownloadsSection
+                }
+
+                if model.replayDownloads.items.isEmpty && activeDownloads.isEmpty {
                     EmptyStateView(
                         symbol: "arrow.down.circle",
                         title: "还没有离线回放",
                         message: "在课程回放的播放器里点「下载」，就会出现在这里。"
                     )
-                } else {
+                } else if !model.replayDownloads.items.isEmpty {
                     VStack(spacing: 0) {
-                        ForEach(Array(model.replayDownloads.items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(model.replayDownloads.items) { item in
                             row(item)
-                            if index < model.replayDownloads.items.count - 1 {
+                            if item.id != model.replayDownloads.items.last?.id {
                                 Divider().padding(.leading, 66)
                             }
                         }
                     }
                     .cardSurface(padding: 0, radius: 18)
 
-                    Text("共 \(model.replayDownloads.items.count) 个，\(totalSizeText)。点按播放；菜单可导出 MP4 或删除。退出登录会清除全部离线回放。")
-                        .font(.caption2)
+                    Text("共 \(model.replayDownloads.items.count) 个 · \(totalSizeText)")
+                        .font(.caption)
                         .foregroundStyle(Theme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, Theme.Layout.pagePadding)
             .padding(.top, 16)
             .padding(.bottom, 40)
-            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.canvas)
@@ -68,6 +78,31 @@ struct ReplayDownloadsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+        }
+        .confirmationDialog(
+            "删除这条离线回放？",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let item = pendingDelete {
+                Button("删除下载", role: .destructive) {
+                    if sheet?.download.id == item.id { sheet = nil }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        model.replayDownloads.delete(item)
+                    }
+                    pendingDelete = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            if let item = pendingDelete {
+                Text("将从本机移除「\(item.title)」（\(sizeText(item.totalBytes))），可随时重新下载。")
             }
         }
         .sheet(item: $sheet) { active in
@@ -89,6 +124,42 @@ struct ReplayDownloadsView: View {
                 sheet = .play(first)
             }
             #endif
+        }
+    }
+
+    private var activeDownloadsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("正在下载")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 10) {
+                ForEach(activeDownloads, id: \.0) { videoID, state in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("回放下载中")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            if case .downloading(let completed, let total) = state, total > 0 {
+                                Text("\(completed)/\(total) 分片 · \(Int(state.progress * 100))%")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                                    .monospacedDigit()
+                            }
+                            Button("取消") {
+                                model.replayDownloads.cancel(videoID: videoID)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                            .buttonStyle(.plain)
+                        }
+                        ProgressView(value: state.progress)
+                            .tint(Theme.accent)
+                    }
+                    .cardSurface(padding: 14, radius: 14, style: .flat)
+                }
+            }
         }
     }
 
@@ -131,18 +202,18 @@ struct ReplayDownloadsView: View {
                     #endif
                 }
                 Button("删除下载", role: .destructive) {
-                    if sheet?.download.id == item.id { sheet = nil }
-                    model.replayDownloads.delete(item)
+                    pendingDelete = item
                 }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.medium))
                     .foregroundStyle(Theme.muted)
-                    .frame(width: 34, height: 40)
+                    .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .accessibilityLabel("更多操作")
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)

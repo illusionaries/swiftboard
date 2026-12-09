@@ -37,11 +37,10 @@ struct SwiftBoardApp: App {
         mainWindow
         #if os(macOS)
         Settings {
-            SettingsView()
+            MacSettingsView()
                 .environment(model)
                 .environment(router)
                 .environment(downloads)
-                .frame(width: 580, height: 640)
         }
         #endif
     }
@@ -61,6 +60,9 @@ struct SwiftBoardApp: App {
                 .onChange(of: appearance) { _, mode in MacAppearance.apply(mode) }
                 #endif
                 .task {
+                    NotificationDelegate.shared.onSelectDeadline = { [router, model] courseID, contentID in
+                        router.openDeadline(courseID: courseID, contentID: contentID, model: model)
+                    }
                     #if DEBUG
                     let environment = ProcessInfo.processInfo.environment
                     if environment["SWIFTBOARD_RESET"] == "1" {
@@ -114,14 +116,16 @@ struct SwiftBoardApp: App {
 
                 Divider()
 
-                Button("首页") { router.section = .home }
+                Button("首页") { router.show(.home) }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("我的课程") { router.section = .courses }
+                Button("我的课程") { router.show(.courses) }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("通知") { router.section = .announcements }
+                Button("通知") { router.show(.announcements) }
                     .keyboardShortcut("3", modifiers: .command)
-                Button("成绩") { router.section = .grades }
+                Button("成绩") { router.show(.grades) }
                     .keyboardShortcut("4", modifiers: .command)
+                Button("离线回放") { router.openDownloads() }
+                    .keyboardShortcut("5", modifiers: .command)
             }
         }
         #endif

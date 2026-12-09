@@ -32,10 +32,17 @@ struct VideoPlayerSheet: View {
         self.offline = download
     }
 
+    private var videoID: String {
+        offline?.videoID ?? video?.id ?? ""
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 playerArea
+                if let resumedSeconds = controller.resumedFromSeconds {
+                    resumeBanner(seconds: resumedSeconds)
+                }
                 infoArea
                 Spacer(minLength: 0)
             }
@@ -67,6 +74,27 @@ struct VideoPlayerSheet: View {
         #if os(macOS)
         .frame(minWidth: 900, minHeight: 640)
         #endif
+    }
+
+    private func resumeBanner(seconds: Double) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            Text("已从 \(formatTimestamp(seconds)) 继续播放")
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer()
+            Button("从头播放") {
+                controller.restartFromBeginning()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.accent)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(Theme.accent.opacity(0.08))
     }
 
     private var playerArea: some View {
@@ -113,7 +141,7 @@ struct VideoPlayerSheet: View {
     }
 
     private var infoArea: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if let courseTitle, !courseTitle.isEmpty {
                 Text(courseTitle)
                     .font(.caption.weight(.medium))
@@ -123,6 +151,7 @@ struct VideoPlayerSheet: View {
             Text(displayTitle)
                 .font(.headline)
                 .lineLimit(2)
+
             HStack(spacing: 14) {
                 if !displayTeacher.isEmpty {
                     Label(displayTeacher, systemImage: "person")
@@ -142,7 +171,7 @@ struct VideoPlayerSheet: View {
                 .foregroundStyle(Theme.muted)
                 .padding(.top, 2)
         }
-        .padding(18)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -162,22 +191,29 @@ struct VideoPlayerSheet: View {
         offline?.courseTitle ?? course?.title
     }
 
+    private func formatTimestamp(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+
     @ViewBuilder
     private func downloadButton(video: CourseVideo, course: Course) -> some View {
         if model.replayDownloads.item(for: video.id) != nil {
             Label("已下载", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.success)
         } else if let state = model.replayDownloads.state(for: video.id) {
             switch state {
             case .downloading(let completed, let total):
                 Button {
                     model.replayDownloads.cancel(videoID: video.id)
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)
-                        Text(total > 0 ? "\(Int(Double(completed) / Double(total) * 100))%" : "下载中")
-                            .font(.caption)
+                        Text(total > 0 ? "\(Int(Double(completed) / Double(total) * 100))% · 取消" : "下载中")
                             .monospacedDigit()
                     }
                 }
@@ -190,16 +226,15 @@ struct VideoPlayerSheet: View {
                 }
             case .completed:
                 Label("已下载", systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.success)
             }
         } else {
             Button {
                 startDownload(video: video, course: course)
             } label: {
-                Label("下载", systemImage: "arrow.down.circle")
+                Label("下载回放", systemImage: "arrow.down.circle")
             }
-            .accessibilityHint("下载后在「我的 → 离线回放」中观看")
+            .accessibilityHint("下载后在「离线回放」中观看")
         }
     }
 
@@ -214,12 +249,14 @@ struct VideoPlayerSheet: View {
     private func load() async {
         if let offline {
             await controller.loadLocal(
+                videoID: videoID,
                 playlist: offline.playlistText,
                 segmentsDirectory: model.replayDownloads.segmentsDirectory(for: offline)
             )
         } else if let video {
             if let downloaded = model.replayDownloads.item(for: video.id) {
                 await controller.loadLocal(
+                    videoID: videoID,
                     playlist: downloaded.playlistText,
                     segmentsDirectory: model.replayDownloads.segmentsDirectory(for: downloaded)
                 )
@@ -251,13 +288,16 @@ final class VideoPlayerController {
 
     private(set) var state: State = .loading
     private(set) var player: AVPlayer?
+    private(set) var resumedFromSeconds: Double?
     private var item: AVPlayerItem?
     private var videoServer: LocalVideoServer?
     private var statusCancellable: AnyCancellable?
     private var shouldAutoplay = true
+    private var currentVideoID: String?
 
     func load(video: CourseVideo, service: CourseVideoService) async {
         stop()
+        currentVideoID = video.id
         shouldAutoplay = true
         state = .loading
 
@@ -269,8 +309,9 @@ final class VideoPlayerController {
         }
     }
 
-    func loadLocal(playlist: String, segmentsDirectory: URL) async {
+    func loadLocal(videoID: String, playlist: String, segmentsDirectory: URL) async {
         stop()
+        currentVideoID = videoID
         shouldAutoplay = true
         state = .loading
 
@@ -278,6 +319,14 @@ final class VideoPlayerController {
             try await start(playlist: playlist, segmentsDirectory: segmentsDirectory, keys: [])
         } catch {
             state = .failed(error.localizedDescription)
+        }
+    }
+
+    func restartFromBeginning() {
+        resumedFromSeconds = nil
+        player?.seek(to: .zero)
+        if let id = currentVideoID {
+            Self.savePosition(0, for: id)
         }
     }
 
@@ -318,6 +367,15 @@ final class VideoPlayerController {
                 switch status {
                 case .readyToPlay:
                     self.state = .ready
+                    if let id = self.currentVideoID {
+                        let saved = Self.savedPosition(for: id)
+                        let duration = item.duration.seconds
+                        if saved > 10, (!duration.isFinite || saved < duration - 30) {
+                            let target = CMTime(seconds: saved, preferredTimescale: 600)
+                            self.player?.seek(to: target)
+                            self.resumedFromSeconds = saved
+                        }
+                    }
                     if self.shouldAutoplay {
                         self.player?.play()
                     }
@@ -333,21 +391,56 @@ final class VideoPlayerController {
     }
 
     func pause() {
+        persistCurrentPosition()
         shouldAutoplay = false
         player?.pause()
     }
 
     func stop() {
+        persistCurrentPosition()
         player?.pause()
         statusCancellable?.cancel()
         statusCancellable = nil
         player = nil
         item = nil
+        resumedFromSeconds = nil
         videoServer?.stop()
         videoServer = nil
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
+    }
+
+    private func persistCurrentPosition() {
+        guard let id = currentVideoID, !id.isEmpty, let player else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        let duration = item?.duration.seconds ?? .nan
+        if duration.isFinite, duration > 0, seconds >= duration - 30 {
+            Self.savePosition(0, for: id)
+        } else if seconds > 5 {
+            Self.savePosition(seconds, for: id)
+        }
+    }
+
+    private static let positionsKey = "videoResumePositions"
+
+    private static func savedPosition(for videoID: String) -> Double {
+        let dict = UserDefaults.standard.dictionary(forKey: positionsKey) as? [String: Double]
+        return dict?[videoID] ?? 0
+    }
+
+    private static func savePosition(_ seconds: Double, for videoID: String) {
+        var dict = (UserDefaults.standard.dictionary(forKey: positionsKey) as? [String: Double]) ?? [:]
+        if seconds <= 0 {
+            dict.removeValue(forKey: videoID)
+        } else {
+            dict[videoID] = seconds
+            if dict.count > 100, let oldest = dict.keys.first {
+                dict.removeValue(forKey: oldest)
+            }
+        }
+        UserDefaults.standard.set(dict, forKey: positionsKey)
     }
 }
 

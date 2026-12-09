@@ -10,11 +10,13 @@ struct LoginView: View {
     @State private var remember = true
     @State private var showPassword = false
     @State private var passwordFieldFocused = false
+    @State private var restoreMacPasswordFocus = false
     @State private var needsOTP = false
     @State private var needsCaptcha = false
     @State private var randCode = ""
     @State private var captchaNonce = UUID()
     @State private var errorMessage: String?
+    @State private var errorShakeCount = 0
     @State private var isSubmitting = false
     @State private var showHelp = false
     @State private var showOfflineReplays = false
@@ -23,8 +25,8 @@ struct LoginView: View {
     private enum Field: Hashable {
         case username
         case password
-        case otp
         case captcha
+        case otp
     }
 
     var body: some View {
@@ -39,27 +41,32 @@ struct LoginView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         compactHero
-                            .frame(height: 290)
+                            .frame(minHeight: 256)
                         formCard
                             .padding(.horizontal, 20)
-                            .offset(y: -44)
-                        Text("非官方客户端 · 数据来自 course.pku.edu.cn")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.muted)
-                            .padding(.top, 6)
+                            .padding(.top, -36)
+                        disclaimerText
+                            .padding(.top, 16)
                             .padding(.bottom, 30)
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .background(Theme.canvas)
                 .ignoresSafeArea(edges: .top)
             }
         }
         .background(Theme.canvas)
+        .sensoryFeedback(.error, trigger: errorShakeCount)
         .sheet(isPresented: $showOfflineReplays) {
             NavigationStack {
                 ReplayDownloadsView(showsCloseButton: true)
                     .environment(model)
             }
+            #if os(iOS)
+            .presentationDetents([.large])
+            #else
+            .frame(minWidth: 560, minHeight: 460)
+            #endif
         }
         .task {
             if username.isEmpty {
@@ -84,7 +91,22 @@ struct LoginView: View {
                 showOfflineReplays = true
             }
             #endif
+
+            // Focus the first incomplete field on launch.
+            if username.isEmpty {
+                focus = .username
+            } else {
+                #if os(iOS)
+                focus = .password
+                #endif
+            }
         }
+    }
+
+    private var disclaimerText: some View {
+        Text("非官方客户端 · 数据来自 course.pku.edu.cn")
+            .font(.caption2)
+            .foregroundStyle(Theme.muted)
     }
 
     // MARK: - Hero
@@ -98,13 +120,14 @@ struct LoginView: View {
                     AcademicMark(size: 42, monochrome: true)
                     VStack(alignment: .leading, spacing: 0) {
                         Text("SwiftBoard")
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
+                            .font(.headline)
                         Text("北京大学教学网")
                             .font(.caption)
-                            .opacity(0.66)
+                            .opacity(0.70)
                     }
                 }
                 .foregroundStyle(.white)
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: 30)
 
@@ -115,9 +138,9 @@ struct LoginView: View {
                     .minimumScaleFactor(0.7)
 
                 Text("课程资料、课程通知、作业截止与成绩，\n一个清爽的客户端就够了。")
-                    .font(.system(size: 15))
-                    .lineSpacing(6)
-                    .foregroundStyle(.white.opacity(0.72))
+                    .font(.body)
+                    .lineSpacing(5)
+                    .foregroundStyle(.white.opacity(0.76))
                     .padding(.top, 16)
 
                 VStack(alignment: .leading, spacing: 13) {
@@ -131,7 +154,7 @@ struct LoginView: View {
 
                 Text("非官方客户端 · 数据来自 course.pku.edu.cn")
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.48))
             }
             .padding(48)
         }
@@ -145,12 +168,15 @@ struct LoginView: View {
             VStack(spacing: 10) {
                 AcademicMark(size: 58, monochrome: true)
                 Text("SwiftBoard")
-                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .font(.title.bold())
                     .foregroundStyle(.white)
                 Text("北京大学教学网")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.74))
             }
+            .padding(.top, 44)
+            .padding(.bottom, 54)
+            .accessibilityElement(children: .combine)
         }
         .clipped()
     }
@@ -158,37 +184,36 @@ struct LoginView: View {
     private func feature(_ symbol: String, _ text: String) -> some View {
         HStack(spacing: 11) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 26, height: 26)
+                .font(.caption.weight(.semibold))
+                .frame(width: 28, height: 28)
                 .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
             Text(text)
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.86))
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.88))
         }
     }
 
     private var rings: some View {
-        GeometryReader { proxy in
-            Canvas { context, size in
-                let radius = min(size.width, size.height) * 0.9
-                for index in 0..<6 {
-                    let inset = CGFloat(index) * 52
-                    let rect = CGRect(
-                        x: size.width * 0.55 - radius + inset,
-                        y: size.height * 0.42 - radius + inset,
-                        width: radius * 2 - inset * 2,
-                        height: radius * 2 - inset * 2
-                    )
-                    context.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.055)), lineWidth: 1)
-                }
-                var line = Path()
-                line.move(to: CGPoint(x: 0, y: size.height * 0.78))
-                line.addLine(to: CGPoint(x: size.width, y: size.height * 0.55))
-                context.stroke(line, with: .color(.white.opacity(0.05)), lineWidth: 1)
+        Canvas { context, size in
+            let radius = min(size.width, size.height) * 0.9
+            for index in 0..<6 {
+                let inset = CGFloat(index) * 52
+                let rect = CGRect(
+                    x: size.width * 0.55 - radius + inset,
+                    y: size.height * 0.42 - radius + inset,
+                    width: radius * 2 - inset * 2,
+                    height: radius * 2 - inset * 2
+                )
+                context.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.055)), lineWidth: 1)
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            var line = Path()
+            line.move(to: CGPoint(x: 0, y: size.height * 0.78))
+            line.addLine(to: CGPoint(x: size.width, y: size.height * 0.55))
+            context.stroke(line, with: .color(.white.opacity(0.05)), lineWidth: 1)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Form
@@ -200,6 +225,7 @@ struct LoginView: View {
                     Spacer(minLength: 40)
                     formContent
                         .cardSurface(padding: 28, radius: 24)
+                        .modifier(ShakeEffect(shakes: errorShakeCount))
                         .frame(maxWidth: 420)
                     Spacer(minLength: 40)
                 }
@@ -214,6 +240,7 @@ struct LoginView: View {
     private var formCard: some View {
         formContent
             .cardSurface(padding: 24, radius: 24)
+            .modifier(ShakeEffect(shakes: errorShakeCount))
             .frame(maxWidth: 440)
             .frame(maxWidth: .infinity)
     }
@@ -222,7 +249,7 @@ struct LoginView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("登录教学网")
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.title.bold())
                 Text("使用学号与北大统一身份认证密码")
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
@@ -233,8 +260,7 @@ struct LoginView: View {
                     icon: "person.text.rectangle",
                     placeholder: "学号",
                     text: $username,
-                    field: .username,
-                    secure: false
+                    field: .username
                 )
                 passwordField
                 if needsCaptcha {
@@ -246,24 +272,27 @@ struct LoginView: View {
                         icon: "number.square",
                         placeholder: "手机令牌验证码",
                         text: $otp,
-                        field: .otp,
-                        secure: false
+                        field: .otp
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+            .animation(.snappy(duration: 0.24), value: needsCaptcha)
+            .animation(.snappy(duration: 0.24), value: needsOTP)
 
             if let errorMessage {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .padding(.top, 2)
+                        .accessibilityHidden(true)
                     Text(errorMessage)
                         .font(.footnote)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .foregroundStyle(Color.red.opacity(0.85))
-                .transition(.opacity)
+                .foregroundStyle(Theme.danger)
+                .accessibilityElement(children: .combine)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             HStack(spacing: 10) {
@@ -273,7 +302,10 @@ struct LoginView: View {
                         .foregroundStyle(.secondary)
                 }
                 .toggleStyle(.switch)
-                .controlSize(.mini)
+                .tint(Theme.accent)
+                #if os(macOS)
+                .controlSize(.small)
+                #endif
                 .fixedSize()
 
                 Spacer()
@@ -284,12 +316,15 @@ struct LoginView: View {
                     Text("登录遇到问题？")
                         .font(.footnote)
                         .foregroundStyle(Theme.accent)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showHelp, arrowEdge: .bottom) {
                     helpContent
                         .padding(18)
-                        .frame(width: 300)
+                        .frame(maxWidth: 300)
+                        .presentationCompactAdaptation(.popover)
                 }
             }
 
@@ -304,26 +339,13 @@ struct LoginView: View {
                         Text("登录")
                     }
                 }
-                .font(.system(size: 15, weight: .semibold))
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            canSubmit
-                                ? AnyShapeStyle(LinearGradient(
-                                    colors: [Theme.accentBright, Theme.accentDeep],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ))
-                                : AnyShapeStyle(Theme.field)
-                        )
-                }
-                .foregroundStyle(canSubmit ? Color.white : Theme.muted)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PrimaryActionButtonStyle())
             .disabled(!canSubmit)
-            .animation(.easeInOut(duration: 0.15), value: canSubmit)
+            #if os(macOS)
+            .keyboardShortcut(.defaultAction)
+            #endif
 
             Text("密码仅保存在本机钥匙串中，不会上传到任何第三方服务器。")
                 .font(.caption2)
@@ -335,9 +357,7 @@ struct LoginView: View {
                     showOfflineReplays = true
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "play.rectangle.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
+                        IconTile(symbol: "play.rectangle.fill", tint: Theme.accent, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("离线回放")
                                 .font(.subheadline.weight(.medium))
@@ -353,27 +373,39 @@ struct LoginView: View {
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 13)
-                    .frame(height: 52)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 52)
                     .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 2)
             }
         }
+        .animation(.snappy(duration: 0.22), value: errorMessage)
     }
 
     private var captchaField: some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.shield")
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.muted)
-                .frame(width: 18)
+                .frame(width: 20)
+                .accessibilityHidden(true)
             TextField("验证码", text: $randCode)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(.body)
                 .focused($focus, equals: .captcha)
+                .submitLabel(needsOTP ? .next : .go)
+                .onSubmit {
+                    if needsOTP {
+                        focus = .otp
+                    } else {
+                        submit()
+                    }
+                }
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -389,26 +421,32 @@ struct LoginView: View {
                         case .success(let image):
                             image.resizable().scaledToFit()
                         case .failure:
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.clockwise")
+                                Text("重试")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
                         default:
                             ProgressView().controlSize(.mini)
                         }
                     }
                     .padding(2)
                 }
-                .frame(width: 84, height: 30)
+                .frame(width: 92, height: 34)
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Theme.stroke, lineWidth: 0.8)
                 )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("刷新验证码")
+            .accessibilityLabel("图形验证码")
+            .accessibilityHint("轻点刷新验证码")
         }
         .padding(.horizontal, 14)
-        .frame(height: 48)
+        .frame(minHeight: 48)
         .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -425,24 +463,28 @@ struct LoginView: View {
     private var passwordField: some View {
         HStack(spacing: 10) {
             Image(systemName: "lock")
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.muted)
-                .frame(width: 18)
+                .frame(width: 20)
+                .accessibilityHidden(true)
 
             passwordInput
 
             Button {
+                restoreMacPasswordFocus = passwordFieldFocused
                 showPassword.toggle()
             } label: {
                 Image(systemName: showPassword ? "eye.slash" : "eye")
-                    .font(.system(size: 13))
+                    .font(.subheadline)
                     .foregroundStyle(Theme.muted)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
         }
         .padding(.horizontal, 14)
-        .frame(height: 48)
+        .frame(minHeight: 48)
         .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -452,11 +494,20 @@ struct LoginView: View {
                 )
         }
         .onChange(of: password) { _, value in
-            // IAAA passwords are ASCII; guard against IME/paste input.
             let sanitized = String(value.filter { $0.isASCII })
             if sanitized != value {
                 password = sanitized
             }
+        }
+    }
+
+    private func advanceFromPassword() {
+        if needsCaptcha {
+            focus = .captcha
+        } else if needsOTP {
+            focus = .otp
+        } else {
+            submit()
         }
     }
 
@@ -467,11 +518,15 @@ struct LoginView: View {
             text: $password,
             isSecure: !showPassword,
             placeholder: "密码",
-            onSubmit: submit,
-            onFocusChange: { passwordFieldFocused = $0 }
+            shouldRestoreFocus: restoreMacPasswordFocus,
+            onSubmit: advanceFromPassword,
+            onFocusChange: { focused in
+                passwordFieldFocused = focused
+                if focused { restoreMacPasswordFocus = false }
+            }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 22)
+        .frame(minHeight: 24)
         .id(showPassword)
         #else
         Group {
@@ -482,10 +537,10 @@ struct LoginView: View {
             }
         }
         .textFieldStyle(.plain)
-        .font(.system(size: 15))
+        .font(.body)
         .focused($focus, equals: .password)
-        .submitLabel(.go)
-        .onSubmit(submit)
+        .submitLabel((needsCaptcha || needsOTP) ? .next : .go)
+        .onSubmit(advanceFromPassword)
         .textContentType(.password)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -497,33 +552,26 @@ struct LoginView: View {
         icon: String,
         placeholder: String,
         text: Binding<String>,
-        field: Field,
-        secure: Bool
+        field: Field
     ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.muted)
-                .frame(width: 18)
-            if secure {
-                SecureField(placeholder, text: text)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 15))
-                    .focused($focus, equals: field)
-            } else {
-                TextField(placeholder, text: text)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 15))
-                    .focused($focus, equals: field)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(field == .otp ? .numberPad : .default)
-                    #endif
-            }
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .focused($focus, equals: field)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(field == .otp ? .numberPad : .default)
+                #endif
         }
         .padding(.horizontal, 14)
-        .frame(height: 48)
+        .frame(minHeight: 48)
         .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -562,11 +610,21 @@ struct LoginView: View {
             && (!needsCaptcha || randCode.count >= 4)
     }
 
+    private func reportError(_ message: String) {
+        withAnimation(.snappy(duration: 0.24)) {
+            errorMessage = message
+            errorShakeCount += 1
+        }
+        AccessibilityNotification.Announcement(message).post()
+    }
+
     private func submit() {
         guard canSubmit else { return }
         focus = nil
         isSubmitting = true
-        errorMessage = nil
+        withAnimation(.easeOut(duration: 0.15)) {
+            errorMessage = nil
+        }
         model.sessionMessage = nil
 
         Task {
@@ -580,24 +638,39 @@ struct LoginView: View {
                 )
             } catch let api as APIError {
                 if case .login(let message, let code) = api {
-                    errorMessage = message
-                    if code == "E05" || code == "E04" {
-                        needsOTP = code == "E05"
-                        if needsOTP { focus = .otp }
-                    } else if code == "E03" {
-                        needsCaptcha = true
-                        randCode = ""
-                        captchaNonce = UUID()
-                        focus = .captcha
+                    withAnimation(.snappy(duration: 0.24)) {
+                        if code == "E05" || code == "E04" {
+                            needsOTP = code == "E05"
+                            if needsOTP { focus = .otp }
+                        } else if code == "E03" {
+                            needsCaptcha = true
+                            randCode = ""
+                            captchaNonce = UUID()
+                            focus = .captcha
+                        }
                     }
+                    reportError(message)
                 } else {
-                    errorMessage = api.localizedDescription
+                    reportError(api.localizedDescription)
                 }
                 isSubmitting = false
             } catch {
-                errorMessage = error.localizedDescription
+                reportError(error.localizedDescription)
                 isSubmitting = false
             }
         }
+    }
+}
+
+private struct ShakeEffect: GeometryEffect {
+    var shakes: Int
+    var animatableData: CGFloat {
+        get { CGFloat(shakes) }
+        set { shakes = Int(newValue) }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let translation = 7 * sin(animatableData * .pi * 3)
+        return ProjectionTransform(CGAffineTransform(translationX: translation, y: 0))
     }
 }

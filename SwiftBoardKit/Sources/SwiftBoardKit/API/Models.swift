@@ -464,8 +464,17 @@ public struct Deadline: Identifiable, Hashable, Codable, Sendable {
     public let dueDate: Date
     public let possible: Double?
     public let colorIndex: Int
+    public let contentID: String?
 
-    public init(courseID: String, courseName: String, title: String, dueDate: Date, possible: Double?, colorIndex: Int) {
+    public init(
+        courseID: String,
+        courseName: String,
+        title: String,
+        dueDate: Date,
+        possible: Double?,
+        colorIndex: Int,
+        contentID: String? = nil
+    ) {
         self.id = "\(courseID)-\(title)-\(dueDate.timeIntervalSince1970)"
         self.courseID = courseID
         self.courseName = courseName
@@ -473,5 +482,6 @@ public struct Deadline: Identifiable, Hashable, Codable, Sendable {
         self.dueDate = dueDate
         self.possible = possible
         self.colorIndex = colorIndex
+        self.contentID = contentID
     }
 }

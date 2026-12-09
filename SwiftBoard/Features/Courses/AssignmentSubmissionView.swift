@@ -15,6 +15,7 @@ struct AssignmentSubmissionView: View {
     var onSubmitted: () -> Void = {}
 
     @Environment(AppModel.self) private var model
+    @Environment(DownloadCenter.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -23,16 +24,22 @@ struct AssignmentSubmissionView: View {
     @State private var loadError: String?
     @State private var selectedFile: SelectedUploadFile?
     @State private var showFileImporter = false
+    @State private var isDropTargeted = false
     @State private var comment = ""
+    @State private var instructionsExpanded = false
     @State private var isSubmitting = false
     @State private var showConfirmation = false
     @State private var receipt: AssignmentSubmissionReceipt?
+    @State private var submittedAt: Date?
     @State private var submissionError: String?
     @State private var importError: String?
     @State private var showScanner = false
+    @State private var isGeneratingPDF = false
     @State private var pendingScanURL: URL?
+    @State private var pendingScanInfo: String?
     @State private var scanFileName = "扫描文稿.pdf"
     @State private var showScanNamePrompt = false
+    @State private var shouldPromptScanNameOnDismiss = false
     @State private var attempts: [AssignmentAttempt] = []
     @State private var attemptsChecked = false
     @State private var isCheckingAttempts = false
@@ -52,10 +59,15 @@ struct AssignmentSubmissionView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    header
+                    AssignmentHeader(
+                        course: course,
+                        content: content,
+                        extraChipText: form.flatMap { $0.existingFileCount > 0 ? "已有 \($0.existingFileCount) 个文件" : nil }
+                    )
 
                     if let receipt {
                         resultCard(receipt)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
                     } else if isCheckingAttempts {
                         checkingAttemptsCard
                     } else if hasReachedAttemptLimit {
@@ -69,6 +81,7 @@ struct AssignmentSubmissionView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Theme.canvas)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("提交作业")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -80,6 +93,8 @@ struct AssignmentSubmissionView: View {
                 }
             }
         }
+        .sensoryFeedback(.success, trigger: receipt != nil)
+        .sensoryFeedback(.error, trigger: submissionError)
         .task { await loadForm() }
         .task { await checkAttempts() }
         .fileImporter(
@@ -90,13 +105,22 @@ struct AssignmentSubmissionView: View {
         )
         #if os(iOS)
         .sheet(isPresented: $showScanNamePrompt) {
-            ScanNameSheet(
+            FileNameSheet(
+                title: "命名扫描文件",
+                headline: "给扫描的 PDF 起一个文件名",
+                subtitle: pendingScanInfo.map { "\($0) · 扩展名会自动补全为 .pdf。" } ?? "提交前可以修改；扩展名会自动补全为 .pdf。",
+                placeholder: "扫描文稿.pdf",
                 name: $scanFileName,
                 onSave: finalizeScannedPDF,
                 onCancel: cancelPendingScan
             )
         }
-        .fullScreenCover(isPresented: $showScanner) {
+        .fullScreenCover(isPresented: $showScanner, onDismiss: {
+            if shouldPromptScanNameOnDismiss, pendingScanURL != nil {
+                shouldPromptScanNameOnDismiss = false
+                showScanNamePrompt = true
+            }
+        }) {
             DocumentScannerView(
                 onFinish: handleScan,
                 onCancel: { showScanner = false },
@@ -117,7 +141,7 @@ struct AssignmentSubmissionView: View {
             Text(submissionConfirmationMessage)
         }
         .quickLookPreview($previewURL)
-        .interactiveDismissDisabled(isSubmitting)
+        .interactiveDismissDisabled(isSubmitting || isGeneratingPDF)
         .onDisappear(perform: cleanup)
         #if os(macOS)
         .frame(minWidth: 600, minHeight: 640)
@@ -128,18 +152,37 @@ struct AssignmentSubmissionView: View {
 
     @ViewBuilder
     private var formContent: some View {
+        if let loadError {
+            ErrorBanner(message: "表单加载失败：\(loadError)") {
+                Task { await loadForm() }
+            }
+        }
+
         if finiteAttemptLimit != nil {
             attemptLimitNotice
         }
 
-        if let instructions {
+        if let fullInstructions {
             VStack(alignment: .leading, spacing: 7) {
-                Text("作业说明")
-                    .font(.subheadline.weight(.semibold))
-                Text(instructions)
+                HStack {
+                    Text("作业说明")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if fullInstructions.count > 260 {
+                        Button(instructionsExpanded ? "收起" : "展开完整说明") {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                instructionsExpanded.toggle()
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text(fullInstructions)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(10)
+                    .lineLimit(instructionsExpanded ? nil : 6)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -147,65 +190,22 @@ struct AssignmentSubmissionView: View {
             .cardSurface(padding: 16, radius: 16)
         }
 
-        fileSection
-        commentSection
-
         if let form, !form.attachments.isEmpty {
             AssignmentAttachmentsView(attachments: form.attachments, course: course)
         }
 
+        fileSection
+        commentSection
+
         if let importError {
-            inlineError(importError)
+            ErrorBanner(message: importError)
         }
 
         if let submissionError {
             ErrorBanner(message: submissionError)
         }
 
-        if let loadError {
-            ErrorBanner(message: loadError) {
-                Task { await loadForm() }
-            }
-        }
-
         submitButton
-
-        Text("提交会直接写入教学网。若页面提示失败或长时间没有响应，请先在教学网确认，避免重复提交。")
-            .font(.caption2)
-            .foregroundStyle(Theme.muted)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            CourseGlyph(course: course, size: 40)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(content.title)
-                    .font(.system(size: 20, weight: .semibold))
-                    .lineLimit(3)
-                Text(course.title)
-                    .font(.caption)
-                    .foregroundStyle(Theme.courseColor(course.colorIndex))
-                    .lineLimit(1)
-                HStack(spacing: 7) {
-                    if let due = content.dueDate {
-                        Chip(text: SBDate.dueDescription(due), tint: dueTint(due))
-                    }
-                    if let points = content.possiblePoints, points > 0 {
-                        Chip(text: "\(formatScore(points)) 分", tint: Theme.accent)
-                    }
-                    if let limit = finiteAttemptLimit {
-                        Chip(text: limit == 1 ? "仅一次提交" : "最多 \(limit) 次", tint: Theme.accent)
-                    } else if content.attemptLimit == 0 {
-                        Chip(text: "不限次数", tint: Theme.muted)
-                    }
-                    if let form, form.existingFileCount > 0 {
-                        Chip(text: "已有 \(form.existingFileCount) 个文件", tint: Theme.muted)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-        }
     }
 
     private var finiteAttemptLimit: Int? {
@@ -251,33 +251,23 @@ struct AssignmentSubmissionView: View {
 
     private var attemptLimitNotice: some View {
         let limit = finiteAttemptLimit ?? 1
-        let title = limit == 1 ? "该作业只允许提交一次" : "该作业最多可提交 \(limit) 次"
+        let isUrgent = limit == 1 || (attemptsChecked && (remainingAttempts ?? 2) <= 1)
         let detail: String
         if !attemptsChecked {
-            detail = "请在教学网确认已提交次数，避免超过上限。"
+            detail = "该作业最多可提交 \(limit) 次，请在教学网确认已提交次数，避免超过上限。"
         } else if limit == 1 {
-            detail = "提交后不能修改或重新提交，请确认文件、文件名和留言无误。"
+            detail = "该作业只允许提交一次，提交后不能修改或重新提交，请确认文件与留言无误。"
         } else if attempts.isEmpty {
-            detail = "你目前还没有提交记录。"
+            detail = "该作业最多可提交 \(limit) 次，你目前还没有提交记录。"
         } else {
-            detail = "你已提交 \(attempts.count) 次，还剩 \(remainingAttempts ?? 0) 次。"
+            detail = "该作业最多可提交 \(limit) 次；你已提交 \(attempts.count) 次，还剩 \(remainingAttempts ?? 0) 次。"
         }
 
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color(hex: 0xA06A24))
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface(padding: 14, radius: 14)
+        return InfoCallout(
+            symbol: isUrgent ? "exclamationmark.triangle.fill" : "info.circle.fill",
+            message: detail,
+            tint: isUrgent ? Theme.warning : Theme.info
+        )
     }
 
     private var attemptLimitReachedCard: some View {
@@ -296,7 +286,7 @@ struct AssignmentSubmissionView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if let latest = attempts.last, let submittedAt = latest.submittedAt {
-                Text("你已于 \(submittedAt.formatted(date: .abbreviated, time: .shortened)) 提交。")
+                Text("你已于 \(SBDate.fullDate(submittedAt)) \(SBDate.time(submittedAt)) 提交。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if !attempts.isEmpty {
@@ -312,25 +302,24 @@ struct AssignmentSubmissionView: View {
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button("查看提交记录") {
                     showHistory = true
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+                .buttonStyle(PrimaryActionButtonStyle(compact: true))
 
                 Button("在教学网查看") {
                     openURL(model.client.blackboard.contentPageURL(course: course, content: content))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryActionButtonStyle(compact: true))
             }
-            .font(.subheadline.weight(.medium))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardSurface(padding: 18, radius: 16)
         .sheet(isPresented: $showHistory) {
             AssignmentHistoryView(course: course, content: content)
                 .environment(model)
+                .environment(downloads)
         }
     }
 
@@ -346,7 +335,6 @@ struct AssignmentSubmissionView: View {
             )
             attemptsChecked = true
         } catch {
-            // A failed history read should not prevent an otherwise valid submission.
             attemptsChecked = false
         }
     }
@@ -357,8 +345,15 @@ struct AssignmentSubmissionView: View {
                 Text("提交文件")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if isLoadingForm {
-                    ProgressView().controlSize(.mini)
+                if isLoadingForm || isGeneratingPDF {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        if isGeneratingPDF {
+                            Text("正在生成 PDF…")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
                 }
             }
 
@@ -374,35 +369,51 @@ struct AssignmentSubmissionView: View {
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
                     }
-                    Spacer()
-                    Button {
-                        renameDraft = selectedFile.name
-                        showRenameSheet = true
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("重命名文件")
+                    Spacer(minLength: 6)
+
                     Button {
                         previewURL = selectedFile.url
                     } label: {
                         Image(systemName: "eye")
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(Theme.accent)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("预览文件")
-                    Button {
-                        cleanupSelectedFile()
+
+                    Menu {
+                        Button {
+                            renameDraft = selectedFile.name
+                            showRenameSheet = true
+                        } label: {
+                            Label("重命名文件", systemImage: "pencil")
+                        }
+                        Button {
+                            previewURL = selectedFile.url
+                        } label: {
+                            Label("预览文件", systemImage: "eye")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                cleanupSelectedFile()
+                            }
+                        } label: {
+                            Label("移除文件", systemImage: "trash")
+                        }
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(Theme.muted)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("移除文件")
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel("更多文件操作")
+                    .disabled(isSubmitting)
                 }
                 .padding(12)
                 .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -418,31 +429,46 @@ struct AssignmentSubmissionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.accent)
                 .buttonStyle(.plain)
-                .disabled(isSubmitting)
+                .disabled(isSubmitting || loadError != nil)
             } else {
                 Button {
                     showFileImporter = true
                 } label: {
                     VStack(spacing: 8) {
-                        Image(systemName: "arrow.up.doc")
-                            .font(.system(size: 24, weight: .light))
+                        Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "arrow.up.doc")
+                            .font(.title2.weight(.light))
                             .foregroundStyle(Theme.accent)
-                        Text("选择要提交的文件")
+                        Text(isDropTargeted ? "松开以添加文件" : "选择或拖入要提交的文件")
                             .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
                         Text("PDF、Word、PPT、压缩包等格式均可")
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 22)
-                    .background(Theme.field.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 24)
+                    .background(
+                        isDropTargeted ? Theme.accent.opacity(0.08) : Theme.field.opacity(0.6),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Theme.stroke, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                isDropTargeted ? Theme.accent : Theme.strokeStrong,
+                                style: StrokeStyle(lineWidth: isDropTargeted ? 1.8 : 1, dash: [6, 4])
+                            )
                     }
+                    .animation(.easeOut(duration: 0.15), value: isDropTargeted)
                 }
                 .buttonStyle(.plain)
-                .disabled(isSubmitting)
+                .disabled(isSubmitting || loadError != nil)
+                .dropDestination(for: URL.self) { items, _ in
+                    guard let first = items.first, !isSubmitting, loadError == nil else { return false }
+                    importFile(first)
+                    return true
+                } isTargeted: { targeted in
+                    isDropTargeted = targeted
+                }
 
                 #if os(iOS)
                 if VNDocumentCameraViewController.isSupported {
@@ -450,38 +476,39 @@ struct AssignmentSubmissionView: View {
                         showScanner = true
                     } label: {
                         Label("扫描文稿", systemImage: "doc.viewfinder")
-                            .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SecondaryActionButtonStyle())
                     .foregroundStyle(Theme.accent)
-                    .disabled(isSubmitting)
+                    .disabled(isSubmitting || loadError != nil)
                 }
                 #endif
             }
-
-            Text("只会上传你选择的这个文件。大文件提交前请确认网络稳定。")
-                .font(.caption2)
-                .foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .cardSurface(padding: 16, radius: 16)
         .sheet(isPresented: $showRenameSheet) {
-            RenameUploadFileSheet(name: $renameDraft, onSave: applySelectedFileRename)
+            FileNameSheet(
+                title: "重命名文件",
+                headline: "修改上传到教学网的文件名",
+                subtitle: "扩展名会自动保留；如果去掉扩展名，会沿用原文件的扩展名。",
+                placeholder: "文件名",
+                name: $renameDraft,
+                onSave: applySelectedFileRename,
+                onCancel: {}
+            )
         }
     }
 
     private var commentSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let nearLimit = comment.count >= 900
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("给老师留言")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(comment.count)/1000")
                     .font(.caption2)
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(nearLimit ? Theme.danger : Theme.muted)
                     .monospacedDigit()
             }
             ZStack(alignment: .topLeading) {
@@ -492,13 +519,15 @@ struct AssignmentSubmissionView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 10)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
                 TextEditor(text: $comment)
                     .font(.subheadline)
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 76)
                     .padding(4)
-                    .disabled(isSubmitting)
+                    .disabled(isSubmitting || loadError != nil)
+                    .accessibilityLabel("给老师留言")
             }
             .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onChange(of: comment) { _, value in
@@ -519,35 +548,27 @@ struct AssignmentSubmissionView: View {
                     ProgressView().controlSize(.small).tint(.white)
                 } else {
                     Image(systemName: "paperplane.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                 }
                 Text(isSubmitting ? "正在提交…" : "提交作业")
-                    .font(.system(size: 15, weight: .semibold))
             }
-            .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(
-                LinearGradient(
-                    colors: [Theme.accentBright, Theme.accentDeep],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .opacity(canSubmit ? 1 : 0.45)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PrimaryActionButtonStyle())
         .disabled(!canSubmit)
+        #if os(macOS)
+        .keyboardShortcut(.defaultAction)
+        #endif
     }
 
     private func resultCard(_ receipt: AssignmentSubmissionReceipt) -> some View {
         let success = receipt.outcome == .submitted
-        let tint = success ? Color(hex: 0x3F7A5C) : Color(hex: 0xA06A24)
+        let tint = success ? Theme.success : Theme.warning
         return VStack(spacing: 12) {
             Image(systemName: success ? "checkmark.circle.fill" : "info.circle.fill")
                 .font(.system(size: 48))
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(success ? "作业已提交" : "提交请求已发送")
                 .font(.title3.weight(.semibold))
             Text(receipt.message)
@@ -555,77 +576,50 @@ struct AssignmentSubmissionView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("文件：\(receipt.fileName)")
-                .font(.caption)
-                .foregroundStyle(Theme.muted)
-                .lineLimit(2)
+            VStack(spacing: 3) {
+                Text("文件：\(receipt.fileName)")
+                    .lineLimit(2)
+                if let submittedAt {
+                    Text("时间：\(SBDate.fullDate(submittedAt)) \(SBDate.time(submittedAt))")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
 
             HStack(spacing: 10) {
                 Button {
                     openURL(model.client.blackboard.contentPageURL(course: course, content: content))
                 } label: {
                     Label("在教学网查看", systemImage: "safari")
-                        .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
+                .buttonStyle(SecondaryActionButtonStyle(compact: true))
 
                 Button {
                     dismiss()
                 } label: {
                     Text("完成")
-                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PrimaryActionButtonStyle(compact: true))
             }
             .padding(.top, 4)
         }
-        .padding(22)
         .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Theme.stroke, lineWidth: 0.8)
-        )
-    }
-
-    private func inlineError(_ message: String) -> some View {
-        Text(message)
-            .font(.caption)
-            .foregroundStyle(Color.red.opacity(0.85))
-            .fixedSize(horizontal: false, vertical: true)
+        .cardSurface(padding: 22, radius: 20)
     }
 
     // MARK: - Data
 
-    private var instructions: String? {
-        let text = content.bodyHTML.htmlToPlainText
-        if !text.isEmpty {
-            return text.count > 700 ? String(text.prefix(700)) + "…" : text
-        }
+    private var fullInstructions: String? {
+        let text = content.bodyHTML.htmlToPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { return text }
         let description = content.description.trimmingCharacters(in: .whitespacesAndNewlines)
         return description.isEmpty ? nil : description
     }
 
     private var canSubmit: Bool {
-        selectedFile != nil && form != nil && !isSubmitting && loadError == nil
-    }
-
-    private func dueTint(_ date: Date) -> Color {
-        if date < Date() { return Theme.muted }
-        if date.timeIntervalSinceNow < 48 * 3600 { return Color(hex: 0xB3263B) }
-        return Color(hex: 0xA06A24)
-    }
-
-    private func formatScore(_ value: Double) -> String {
-        abs(value.rounded() - value) < 0.001 ? String(format: "%.0f", value) : String(format: "%.1f", value)
+        selectedFile != nil && form != nil && !isSubmitting && !isGeneratingPDF && loadError == nil
     }
 
     private func byteCount(_ size: Int64) -> String {
@@ -643,7 +637,9 @@ struct AssignmentSubmissionView: View {
                 contentID: content.id
             )
         } catch {
-            loadError = error.localizedDescription
+            if !error.isRequestCancellation {
+                loadError = error.localizedDescription
+            }
         }
     }
 
@@ -678,8 +674,10 @@ struct AssignmentSubmissionView: View {
             try FileManager.default.copyItem(at: url, to: destination)
             let copied = try destination.resourceValues(forKeys: [.fileSizeKey])
             let size = Int64(copied.fileSize ?? values.fileSize ?? 0)
-            selectedFile = SelectedUploadFile(name: url.lastPathComponent, url: destination, size: size)
-            importError = nil
+            withAnimation(.snappy(duration: 0.2)) {
+                selectedFile = SelectedUploadFile(name: url.lastPathComponent, url: destination, size: size)
+                importError = nil
+            }
         } catch {
             importError = "无法读取所选文件：\(error.localizedDescription)"
         }
@@ -698,7 +696,10 @@ struct AssignmentSubmissionView: View {
                     fileName: selectedFile.name,
                     comment: comment
                 )
-                receipt = result
+                withAnimation(.snappy(duration: 0.25)) {
+                    submittedAt = Date()
+                    receipt = result
+                }
                 onSubmitted()
             } catch let api as APIError where api.isCancellation {
                 // Leave the sheet as-is so the student can retry.
@@ -714,16 +715,28 @@ struct AssignmentSubmissionView: View {
 
     #if os(iOS)
     private func handleScan(_ scan: VNDocumentCameraScan) {
-        showScanner = false
         do {
-            let url = try ScannedDocumentPDF.make(from: scan)
-            pendingScanURL = url
-            scanFileName = "扫描文稿.pdf"
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(320))
-                showScanNamePrompt = true
+            let images = try ScannedDocumentPDF.extractImages(from: scan)
+            showScanner = false
+            isGeneratingPDF = true
+            Task {
+                defer { isGeneratingPDF = false }
+                do {
+                    let output = try await ScannedDocumentPDF.make(from: images)
+                    pendingScanURL = output.url
+                    pendingScanInfo = "共 \(output.pageCount) 页 · \(byteCount(output.size))"
+                    scanFileName = "扫描文稿.pdf"
+                    if showScanner {
+                        shouldPromptScanNameOnDismiss = true
+                    } else {
+                        showScanNamePrompt = true
+                    }
+                } catch {
+                    importError = "扫描文件生成失败：\(error.localizedDescription)"
+                }
             }
         } catch {
+            showScanner = false
             importError = "扫描文件生成失败：\(error.localizedDescription)"
         }
     }
@@ -741,13 +754,16 @@ struct AssignmentSubmissionView: View {
             try FileManager.default.copyItem(at: pending, to: destination)
             let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             cleanupSelectedFile()
-            selectedFile = SelectedUploadFile(name: name, url: destination, size: Int64(size))
-            importError = nil
+            withAnimation(.snappy(duration: 0.2)) {
+                selectedFile = SelectedUploadFile(name: name, url: destination, size: Int64(size))
+                importError = nil
+            }
         } catch {
             importError = "保存扫描文件失败：\(error.localizedDescription)"
         }
         try? FileManager.default.removeItem(at: pending.deletingLastPathComponent())
         pendingScanURL = nil
+        pendingScanInfo = nil
         showScanNamePrompt = false
     }
 
@@ -756,6 +772,7 @@ struct AssignmentSubmissionView: View {
             try? FileManager.default.removeItem(at: pending.deletingLastPathComponent())
         }
         pendingScanURL = nil
+        pendingScanInfo = nil
         showScanNamePrompt = false
     }
 
@@ -809,10 +826,14 @@ struct AssignmentSubmissionView: View {
     }
 }
 
-
-private struct RenameUploadFileSheet: View {
+struct FileNameSheet: View {
+    let title: String
+    let headline: String
+    let subtitle: String
+    let placeholder: String
     @Binding var name: String
     let onSave: () -> Void
+    let onCancel: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
@@ -820,16 +841,20 @@ private struct RenameUploadFileSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text("修改上传到教学网的文件名")
+                Text(headline)
                     .font(.headline)
-                Text("扩展名会自动保留；如果去掉扩展名，会沿用原文件的扩展名。")
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                TextField("文件名", text: $name)
+                TextField(placeholder, text: $name)
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
                     .onSubmit {
                         if !trimmedName.isEmpty { save() }
                     }
@@ -837,13 +862,16 @@ private struct RenameUploadFileSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(20)
-            .navigationTitle("重命名文件")
+            .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        onCancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
@@ -851,12 +879,11 @@ private struct RenameUploadFileSheet: View {
                 }
             }
             .task {
-                try? await Task.sleep(for: .milliseconds(250))
                 focused = true
             }
         }
         #if os(iOS)
-        .presentationDetents([.height(260)])
+        .presentationDetents([.medium])
         #else
         .frame(minWidth: 420, minHeight: 220)
         #endif

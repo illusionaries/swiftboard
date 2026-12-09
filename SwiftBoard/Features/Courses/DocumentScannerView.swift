@@ -48,36 +48,50 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 }
 
 enum ScannedDocumentPDF {
-    static func make(from scan: VNDocumentCameraScan) throws -> URL {
+    struct Output: Sendable {
+        let url: URL
+        let pageCount: Int
+        let size: Int64
+    }
+
+    @MainActor
+    static func extractImages(from scan: VNDocumentCameraScan) throws -> [UIImage] {
         guard scan.pageCount > 0 else {
             throw ScanError.noPages
         }
+        return (0..<scan.pageCount).map { scan.imageOfPage(at: $0) }
+    }
 
-        // Keep each scanned page at its original size and aspect ratio instead
-        // of forcing it onto an A4 sheet.
-        let firstImage = scan.imageOfPage(at: 0)
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstImage.size))
-        let data = renderer.pdfData { context in
-            for pageIndex in 0..<scan.pageCount {
-                let image = scan.imageOfPage(at: pageIndex)
-                let pageBounds = CGRect(origin: .zero, size: image.size)
-                context.beginPage(withBounds: pageBounds, pageInfo: [:])
-                image.draw(in: pageBounds)
+    /// Renders scanned pages into a temporary PDF off the main thread while
+    /// preserving each page's original aspect ratio and dimensions.
+    static func make(from images: [UIImage]) async throws -> Output {
+        guard !images.isEmpty else {
+            throw ScanError.noPages
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            let firstSize = images[0].size
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
+            let data = renderer.pdfData { context in
+                for image in images {
+                    let pageBounds = CGRect(origin: .zero, size: image.size)
+                    context.beginPage(withBounds: pageBounds, pageInfo: [:])
+                    image.draw(in: pageBounds)
+                }
             }
-        }
 
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SwiftBoardScans", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("scan.pdf")
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SwiftBoardScans", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("scan.pdf")
+            do {
+                try data.write(to: url, options: .atomic)
+                return Output(url: url, pageCount: images.count, size: Int64(data.count))
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                throw error
+            }
+        }.value
     }
 
     enum ScanError: Error, LocalizedError {
@@ -88,68 +102,6 @@ enum ScannedDocumentPDF {
             case .noPages: "没有扫描到任何页面"
             }
         }
-    }
-}
-
-struct ScanNameSheet: View {
-    @Binding var name: String
-    let onSave: () -> Void
-    let onCancel: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("给扫描的 PDF 起一个文件名")
-                    .font(.headline)
-                Text("提交前可以修改；扩展名会自动补全为 .pdf。")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
-
-                TextField("扫描文稿", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focused)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onSubmit {
-                        if !trimmedName.isEmpty { save() }
-                    }
-
-                Spacer(minLength: 0)
-            }
-            .padding(20)
-            .navigationTitle("命名扫描文件")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        onCancel()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }
-                        .disabled(trimmedName.isEmpty)
-                }
-            }
-            .task {
-                try? await Task.sleep(for: .milliseconds(250))
-                focused = true
-            }
-        }
-        .presentationDetents([.height(250)])
-    }
-
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func save() {
-        guard !trimmedName.isEmpty else { return }
-        onSave()
-        dismiss()
     }
 }
 #endif

@@ -6,13 +6,14 @@ import AppKit
 ///
 /// SwiftUI's SecureField does not expose the field editor, so an active
 /// Chinese/Japanese input method can commit full-width punctuation into the
-/// password. Browsers that disable IME for password fields do so at the
-/// AppKit text input layer; this wrapper restricts the field editor to Roman
-/// input sources and also filters non-ASCII text as a fallback.
+/// password. This wrapper restricts the field editor to Roman input sources,
+/// sets `.password` content type for AutoFill, preserves first responder when
+/// toggling reveal, and filters non-ASCII text as a fallback.
 struct MacPasswordField: NSViewRepresentable {
     @Binding var text: String
     let isSecure: Bool
     let placeholder: String
+    var shouldRestoreFocus: Bool = false
     let onSubmit: () -> Void
     let onFocusChange: (Bool) -> Void
 
@@ -30,19 +31,31 @@ struct MacPasswordField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 15)
+        field.font = .preferredFont(forTextStyle: .body)
         field.textColor = .labelColor
         field.placeholderString = placeholder
         field.usesSingleLineMode = true
         field.maximumNumberOfLines = 1
         field.lineBreakMode = .byClipping
         field.isAutomaticTextCompletionEnabled = false
+        if isSecure {
+            field.contentType = .password
+        }
         if let cell = field.cell as? NSTextFieldCell {
             cell.isScrollable = true
             cell.wraps = false
         }
         field.setAccessibilityLabel(placeholder)
         field.stringValue = text
+
+        if shouldRestoreFocus {
+            DispatchQueue.main.async {
+                field.window?.makeFirstResponder(field)
+                if let editor = field.currentEditor() as? NSTextView {
+                    editor.selectedRange = NSRange(location: field.stringValue.utf16.count, length: 0)
+                }
+            }
+        }
         return field
     }
 
@@ -74,6 +87,7 @@ struct MacPasswordField: NSViewRepresentable {
             guard let field = notification.object as? NSTextField else { return }
             let filtered = String(field.stringValue.filter { $0.isASCII })
             if filtered != field.stringValue {
+                NSSound.beep()
                 field.stringValue = filtered
             }
             if parent.text != filtered {

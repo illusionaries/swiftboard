@@ -18,14 +18,14 @@ extension ContentKind {
 
     var tint: Color {
         switch self {
-        case .folder: Color(hex: 0xB07B2A)
-        case .file: Color(hex: 0x3E6FA3)
-        case .document: Color(hex: 0x3F7A5C)
+        case .folder: Theme.warning
+        case .file: Theme.info
+        case .document: Theme.success
         case .assignment: Theme.accent
-        case .test: Color(hex: 0x7A5AA6)
-        case .link: Color(hex: 0x2F7C82)
-        case .lesson: Color(hex: 0x50639B)
-        case .discussion: Color(hex: 0x3E6FA3)
+        case .test: Color.adaptive(light: 0x7A5AA6, dark: 0xB394E0)
+        case .link: Color.adaptive(light: 0x2F7C82, dark: 0x5CC2CA)
+        case .lesson: Color.adaptive(light: 0x50639B, dark: 0x8BA0DB)
+        case .discussion: Color.adaptive(light: 0x8C5278, dark: 0xD48FB9)
         case .other: Theme.muted
         }
     }
@@ -34,16 +34,16 @@ extension ContentKind {
 func fileSymbol(for name: String) -> (String, Color) {
     let ext = (name as NSString).pathExtension.lowercased()
     switch ext {
-    case "pdf": return ("doc.richtext", Color(hex: 0xB3383E))
-    case "ppt", "pptx", "key": return ("rectangle.on.rectangle", Color(hex: 0xB2642A))
-    case "doc", "docx", "pages", "rtf": return ("doc.text", Color(hex: 0x3E6FA3))
-    case "xls", "xlsx", "csv", "numbers": return ("tablecells", Color(hex: 0x3F7A5C))
-    case "zip", "rar", "7z", "tar", "gz": return ("archivebox", Color(hex: 0x7A6A55))
-    case "png", "jpg", "jpeg", "gif", "heic", "webp", "svg": return ("photo", Color(hex: 0x7A5AA6))
-    case "mp4", "mov", "m4v", "avi", "mkv": return ("play.rectangle", Color(hex: 0x2F7C82))
-    case "mp3", "wav", "m4a": return ("waveform", Color(hex: 0x2F7C82))
-    case "md", "txt": return ("doc.plaintext", Color(hex: 0x5A6472))
-    default: return ("doc.fill", Color(hex: 0x3E6FA3))
+    case "pdf": return ("doc.richtext", Theme.danger)
+    case "ppt", "pptx", "key": return ("rectangle.on.rectangle", Theme.warning)
+    case "doc", "docx", "pages", "rtf": return ("doc.text", Theme.info)
+    case "xls", "xlsx", "csv", "numbers": return ("tablecells", Theme.success)
+    case "zip", "rar", "7z", "tar", "gz": return ("archivebox", Color.adaptive(light: 0x7A6A55, dark: 0xB8A68E))
+    case "png", "jpg", "jpeg", "gif", "heic", "webp", "svg": return ("photo", Color.adaptive(light: 0x7A5AA6, dark: 0xB394E0))
+    case "mp4", "mov", "m4v", "avi", "mkv": return ("play.rectangle", Color.adaptive(light: 0x2F7C82, dark: 0x5CC2CA))
+    case "mp3", "wav", "m4a": return ("waveform", Color.adaptive(light: 0x2F7C82, dark: 0x5CC2CA))
+    case "md", "txt": return ("doc.plaintext", Theme.muted)
+    default: return ("doc.fill", Theme.info)
     }
 }
 
@@ -63,22 +63,28 @@ struct ContentRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(content.title)
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.Typography.rowTitle)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 7) {
-                    Text(content.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                    if let due = content.dueDate {
-                        Text("·")
+
+                HStack(spacing: 6) {
+                    if !content.subtitle.isEmpty {
+                        Text(content.subtitle)
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                    if let due = content.dueDate {
+                        if !content.subtitle.isEmpty {
+                            Text("·")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                                .accessibilityHidden(true)
+                        }
                         Text(SBDate.dueDescription(due))
-                            .font(.caption2)
-                            .foregroundStyle(dueUrgency(due))
+                            .font(.caption2.weight(due >= Date() && due.timeIntervalSinceNow < 48 * 3600 ? .semibold : .regular))
+                            .foregroundStyle(due < Date() ? Theme.muted : SBDate.dueTint(due))
                     }
                 }
             }
@@ -88,14 +94,11 @@ struct ContentRow: View {
             Image(systemName: "chevron.right")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
         .contentShape(Rectangle())
-    }
-
-    private func dueUrgency(_ date: Date) -> Color {
-        if date < Date() { return Theme.muted }
-        if date.timeIntervalSinceNow < 48 * 3600 { return Color(hex: 0xB3263B) }
-        return Theme.muted
+        .accessibilityElement(children: .combine)
     }
 }

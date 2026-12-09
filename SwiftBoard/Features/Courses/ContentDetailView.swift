@@ -1,5 +1,8 @@
 import SwiftUI
 import SwiftBoardKit
+#if os(macOS)
+import AppKit
+#endif
 
 struct ContentDetailView: View {
     let course: Course
@@ -10,7 +13,11 @@ struct ContentDetailView: View {
     @Environment(\.openURL) private var openURL
     @State private var activeSheet: ActiveSheet?
     @State private var assignmentAttachments: [AssignmentAttachment]?
+    @State private var attachmentsLoading = false
+    @State private var attachmentsError: String?
     @State private var contentFiles: [ContentFile] = []
+    @State private var attemptsSummary: [AssignmentAttempt]?
+    @State private var childrenRefreshNonce = 0
 
     private enum ActiveSheet: String, Identifiable {
         case submit
@@ -23,10 +30,8 @@ struct ContentDetailView: View {
         Group {
             if content.isContainer {
                 containerBody
-            } else if content.hasBody {
-                documentBody
             } else {
-                plainBody
+                unifiedDetailBody
             }
         }
         .background(Theme.canvas)
@@ -35,10 +40,7 @@ struct ContentDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: content.id) {
-            await loadAssignmentAttachments()
-        }
-        .task(id: content.id) {
-            await loadContentFiles()
+            await loadSupplementalData()
         }
         #if DEBUG
         .onAppear {
@@ -55,6 +57,7 @@ struct ContentDetailView: View {
             case .submit:
                 AssignmentSubmissionView(course: course, content: content) {
                     model.assignmentSubmitted(courseID: course.id)
+                    Task { await loadAttemptsSummary() }
                 }
                 .environment(model)
                 .environment(downloads)
@@ -68,73 +71,98 @@ struct ContentDetailView: View {
 
     // MARK: - Layouts
 
-    private var documentBody: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                headerCard
-                actions
-                if let assignmentAttachments, !assignmentAttachments.isEmpty {
-                    AssignmentAttachmentsView(attachments: assignmentAttachments, course: course)
-                }
-                contentFilesSection
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 14)
-
-            Divider()
-
-            HTMLView(html: content.bodyHTML)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var plainBody: some View {
+    /// Unified single-scroll layout for assignments, documents, files, and links.
+    /// Avoids cramped non-scrolling split panes when attachments or Dynamic Type are large.
+    private var unifiedDetailBody: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 headerCard
+
+                if content.kind == .assignment, let summary = attemptsSummary {
+                    assignmentStatusCard(summary)
+                }
+
                 actions
-                if let assignmentAttachments, !assignmentAttachments.isEmpty {
-                    AssignmentAttachmentsView(attachments: assignmentAttachments, course: course)
+
+                if attachmentsLoading && assignmentAttachments == nil {
+                    LoadingRows(count: 1)
+                } else if let attachmentsError, !reachedAttemptLimit {
+                    ErrorBanner(message: "附件加载失败：\(attachmentsError)") {
+                        Task { await loadAssignmentAttachments() }
+                    }
+                } else if let assignmentAttachments, !assignmentAttachments.isEmpty {
+                    AssignmentAttachmentsView(
+                        attachments: assignmentAttachments,
+                        course: course,
+                        showsFooter: contentFileAttachments.isEmpty
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
+
                 contentFilesSection
-                metadataCard
-                if content.file != nil {
-                    hintCard
+
+                if content.hasBody {
+                    HTMLView(html: content.bodyHTML, autoSize: true, minHeight: 56)
+                        .cardSurface(padding: 0, radius: 14)
+                } else {
+                    metadataCard
+                    if content.kind != .assignment {
+                        HStack {
+                            Button {
+                                openURL(pageURL)
+                            } label: {
+                                Label("在教学网中打开", systemImage: "arrow.up.right.square")
+                            }
+                            .buttonStyle(SecondaryActionButtonStyle(compact: true))
+                            .foregroundStyle(Theme.accent)
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
-                Button {
-                    openURL(pageURL)
-                } label: {
-                    Label("在教学网中打开", systemImage: "arrow.up.right.square")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Theme.field, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.accent)
             }
-            .padding(20)
-            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, Theme.Layout.pagePadding)
+            .padding(.top, 14)
+            .padding(.bottom, 36)
+            .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .refreshable {
+            await loadSupplementalData()
         }
     }
 
     private var containerBody: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 headerCard
                 if content.hasBody {
-                    HTMLView(html: content.bodyHTML)
-                        .frame(height: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    HTMLView(html: content.bodyHTML, autoSize: true, minHeight: 56)
+                        .cardSurface(padding: 0, radius: 14)
                 }
-                ContentChildrenList(course: course, parentID: content.id)
+                ContentChildrenList(
+                    course: course,
+                    parentID: content.id,
+                    refreshTrigger: childrenRefreshNonce
+                )
             }
-            .padding(20)
-            .frame(maxWidth: 880, alignment: .leading)
+            .padding(.horizontal, Theme.Layout.pagePadding)
+            .padding(.top, 14)
+            .padding(.bottom, 36)
+            .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .refreshable {
+            childrenRefreshNonce += 1
+        }
+    }
+
+    // MARK: - Supplemental loading
+
+    private func loadSupplementalData() async {
+        async let a: Void = loadAssignmentAttachments()
+        async let b: Void = loadContentFiles()
+        async let c: Void = loadAttemptsSummary()
+        _ = await (a, b, c)
     }
 
     private var contentFileAttachments: [AssignmentAttachment] {
@@ -162,25 +190,57 @@ struct ContentDetailView: View {
             courseID: content.courseID,
             folderID: folderID
         ) else { return }
-        contentFiles = attachments[content.id] ?? []
+        withAnimation(.easeOut(duration: 0.2)) {
+            contentFiles = attachments[content.id] ?? []
+        }
     }
 
     private func loadAssignmentAttachments() async {
         guard content.kind == .assignment else { return }
-        guard let form = try? await model.client.blackboard.assignments.uploadForm(
-            courseID: content.courseID,
-            contentID: content.id
-        ) else { return }
-        assignmentAttachments = form.attachments
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["SWIFTBOARD_ATTACHMENT_PREVIEW"] == "1",
-           let first = form.attachments.first {
-            downloads.preview(first, course: course, api: model.client.blackboard)
+        attachmentsLoading = true
+        attachmentsError = nil
+        defer { attachmentsLoading = false }
+        do {
+            let form = try await model.client.blackboard.assignments.uploadForm(
+                courseID: content.courseID,
+                contentID: content.id
+            )
+            withAnimation(.easeOut(duration: 0.2)) {
+                assignmentAttachments = form.attachments
+            }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["SWIFTBOARD_ATTACHMENT_PREVIEW"] == "1",
+               let first = form.attachments.first {
+                downloads.preview(first, course: course, api: model.client.blackboard)
+            }
+            #endif
+        } catch {
+            if !error.isRequestCancellation {
+                attachmentsError = error.localizedDescription
+            }
         }
-        #endif
     }
 
-    // MARK: - Header
+    private func loadAttemptsSummary() async {
+        guard content.kind == .assignment else { return }
+        var columnID = content.gradeColumnID
+        if columnID == nil {
+            let columns = try? await model.client.blackboard.gradeColumns(courseID: content.courseID)
+            columnID = columns?.first(where: { $0.contentID == content.id })?.id
+        }
+        guard let columnID else { return }
+        if let fetched = try? await model.client.blackboard.assignments.history(
+            courseID: content.courseID,
+            contentID: content.id,
+            columnID: columnID
+        ) {
+            withAnimation(.easeOut(duration: 0.2)) {
+                attemptsSummary = fetched
+            }
+        }
+    }
+
+    // MARK: - Header & Status
 
     private var headerCard: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -188,29 +248,30 @@ struct ContentDetailView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title)
-                    .font(.system(size: 21, weight: .semibold))
+                    .font(Theme.Typography.screenTitle)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(course.title)
-                        .font(.caption)
-                        .foregroundStyle(Theme.courseColor(course.colorIndex))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
                         .lineLimit(1)
                     Text("·")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
+                        .accessibilityHidden(true)
                     Text(kindLabel)
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
 
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                     if let due = content.dueDate {
-                        Chip(text: SBDate.dueDescription(due), tint: dueTint(due))
+                        DueChip(dueDate: due, showExactTime: true)
                     }
                     if let points = content.possiblePoints, points > 0 {
-                        Chip(text: "\(formatScore(points)) 分", tint: Theme.accent)
+                        Chip(text: "\(SBFormat.score(points)) 分", tint: Theme.accent)
                     }
                     if content.kind == .assignment, let limit = content.attemptLimit {
                         if limit == 0 {
@@ -223,12 +284,62 @@ struct ContentDetailView: View {
                         Chip(text: fileExtension(file.name), tint: Theme.muted)
                     }
                 }
-                .padding(.top, 1)
+                .padding(.top, 2)
             }
 
             Spacer(minLength: 0)
         }
         .cardSurface(padding: 16, radius: 18)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var reachedAttemptLimit: Bool {
+        guard let limit = content.attemptLimit, limit > 0, let count = attemptsSummary?.count else {
+            return false
+        }
+        return count >= limit
+    }
+
+    private func assignmentStatusCard(_ attempts: [AssignmentAttempt]) -> some View {
+        let latest = attempts.last
+        let count = attempts.count
+        let limit = content.attemptLimit ?? 0
+
+        let (symbol, statusTitle, detail, tint): (String, String, String, Color) = {
+            if count == 0 {
+                return ("circle.dashed", "尚未提交", limit > 0 ? "最多可提交 \(limit) 次" : "点击下方按钮提交作业", Theme.muted)
+            }
+            if let score = latest?.score {
+                let possible = content.possiblePoints.flatMap { $0 > 0 ? " / \(SBFormat.score($0))" : nil } ?? ""
+                let usage = limit > 0 ? "已提交 \(count)/\(limit) 次" : "已提交 \(count) 次"
+                return ("checkmark.seal.fill", "\(SBFormat.score(score))\(possible) 分", usage, Theme.success)
+            }
+            let usage = limit > 0 ? "已提交 \(count)/\(limit) 次 · 等待评分" : "已提交 \(count) 次 · 等待评分"
+            return ("checkmark.circle.fill", "已提交", usage, Theme.info)
+        }()
+
+        return HStack(spacing: 12) {
+            IconTile(symbol: symbol, tint: tint, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 4)
+            if count > 0 {
+                Button("查看记录") {
+                    activeSheet = .history
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+            }
+        }
+        .cardSurface(padding: 14, radius: 16, style: .flat)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Actions
@@ -236,37 +347,32 @@ struct ContentDetailView: View {
     @ViewBuilder
     private var actions: some View {
         if let file = content.file {
+            let state = downloads.state(for: content)
+            let isDownloading = state?.isDownloading == true
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     Button {
                         downloads.preview(content, course: course, api: model.client.blackboard)
                     } label: {
-                        Label("预览文件", systemImage: "eye")
-                            .font(.subheadline.weight(.semibold))
+                        Label(isDownloading ? "正在下载…" : "预览文件", systemImage: "eye")
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .foregroundStyle(.white)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PrimaryActionButtonStyle())
+                    .disabled(isDownloading)
 
                     if let url = file.url {
                         Button {
                             openURL(url)
                         } label: {
                             Label("浏览器", systemImage: "safari")
-                                .font(.subheadline.weight(.medium))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(Theme.field, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.primary)
+                        .buttonStyle(SecondaryActionButtonStyle())
                     }
                 }
 
-                if let state = downloads.state(for: content), state.isDownloading {
-                    VStack(spacing: 5) {
+                if let state, state.isDownloading {
+                    VStack(spacing: 6) {
                         ProgressView(value: state.progress)
                             .tint(Theme.accent)
                         HStack {
@@ -275,103 +381,87 @@ struct ContentDetailView: View {
                             Spacer()
                             Text("\(Int(state.progress * 100))%")
                                 .monospacedDigit()
+                            Button("取消") {
+                                downloads.cancel(content)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.accent)
                         }
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
                     }
                     .padding(.top, 2)
-                } else if let state = downloads.state(for: content), let error = state.error {
-                    Text(error)
-                        .font(.caption2)
-                        .foregroundStyle(.red.opacity(0.85))
+                } else if let state, let error = state.error {
+                    ErrorBanner(message: error) {
+                        downloads.preview(content, course: course, api: model.client.blackboard)
+                    }
                 } else if let url = downloads.existingFile(for: content, course: course) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ShareLink(item: url) {
                             Label("分享 / 保存", systemImage: "square.and.arrow.up")
                                 .font(.caption.weight(.medium))
                         }
                         .foregroundStyle(Theme.accent)
+
+                        #if os(macOS)
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } label: {
+                            Label("在 Finder 中显示", systemImage: "folder")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.muted)
+                        #endif
+
                         Spacer()
                         Text("已下载")
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
                     }
+                    .padding(.horizontal, 4)
                 }
             }
         } else if content.kind == .assignment {
-            VStack(spacing: 9) {
+            let hasSubmitted = (attemptsSummary?.count ?? 0) > 0
+            FlowLayout(spacing: 8, lineSpacing: 8) {
+                if !reachedAttemptLimit {
+                    Button {
+                        activeSheet = .submit
+                    } label: {
+                        Label(
+                            hasSubmitted ? "再次提交" : "提交作业",
+                            systemImage: "paperplane.fill"
+                        )
+                    }
+                    .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                }
+
                 Button {
-                    activeSheet = .submit
+                    activeSheet = .history
                 } label: {
-                    Label("提交作业", systemImage: "paperplane.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .foregroundStyle(.white)
+                    Label("提交记录", systemImage: "clock.arrow.circlepath")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SecondaryActionButtonStyle(compact: true))
 
-                HStack(spacing: 10) {
-                    Button {
-                        activeSheet = .history
-                    } label: {
-                        Label("提交记录", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-
-                    Button {
-                        openURL(pageURL)
-                    } label: {
-                        Label("教学网", systemImage: "safari")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Theme.field, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
+                Button {
+                    openURL(pageURL)
+                } label: {
+                    Label("在教学网打开", systemImage: "safari")
                 }
+                .buttonStyle(SecondaryActionButtonStyle(compact: true))
             }
         } else if let url = content.externalURL, content.kind == .link {
-            Button {
-                openURL(url)
-            } label: {
-                Label("打开链接", systemImage: "link")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .foregroundStyle(.white)
+            HStack {
+                Button {
+                    openURL(url)
+                } label: {
+                    Label("打开链接", systemImage: "link")
+                }
+                .buttonStyle(PrimaryActionButtonStyle(compact: true))
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
         }
-    }
-
-    private var hintCard: some View {
-        HStack(alignment: .top, spacing: 12) {
-            IconTile(symbol: "arrow.down.circle", tint: Theme.accent, size: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("下载后可离线查看")
-                    .font(.subheadline.weight(.medium))
-                Text("文件保存在本机，可用系统预览打开，或通过分享面板存到「文件」App。")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .background(Theme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Theme.accent.opacity(0.10), lineWidth: 0.8)
-        )
     }
 
     private var metadataCard: some View {
@@ -389,7 +479,7 @@ struct ContentDetailView: View {
             }
             if let points = content.possiblePoints, points > 0 {
                 Divider().padding(.leading, 16)
-                metaRow("分值", "\(formatScore(points)) 分")
+                metaRow("分值", "\(SBFormat.score(points)) 分")
             }
             if let external = content.externalURL, content.kind == .link {
                 Divider().padding(.leading, 16)
@@ -414,6 +504,7 @@ struct ContentDetailView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Helpers
@@ -447,26 +538,16 @@ struct ContentDetailView: View {
         }
     }
 
-    private func dueTint(_ date: Date) -> Color {
-        if date < Date() { return Theme.muted }
-        if date.timeIntervalSinceNow < 48 * 3600 { return Color(hex: 0xB3263B) }
-        return Color(hex: 0xA06A24)
-    }
-
     private func fileExtension(_ name: String) -> String {
         let ext = (name as NSString).pathExtension
         return ext.isEmpty ? "文件" : ext.uppercased()
-    }
-
-    private func formatScore(_ value: Double) -> String {
-        if abs(value.rounded() - value) < 0.001 { return String(format: "%.0f", value) }
-        return String(format: "%.1f", value)
     }
 }
 
 struct ContentChildrenList: View {
     let course: Course
     let parentID: String
+    var refreshTrigger: Int = 0
 
     @Environment(AppModel.self) private var model
     @State private var items: [CourseContent] = []
@@ -475,24 +556,14 @@ struct ContentChildrenList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("文件夹内容")
-                    .font(.system(size: 16, weight: .semibold))
-                if !items.isEmpty {
-                    Text("\(items.count) 项")
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                Button {
-                    Task { await load(force: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
-            }
+            SectionHeader(
+                title: "文件夹内容",
+                subtitle: items.isEmpty ? nil : "\(items.count) 项",
+                actionTitle: "刷新",
+                showsChevron: false,
+                isLoading: isLoading && !items.isEmpty,
+                action: { Task { await load(force: true) } }
+            )
 
             if isLoading && items.isEmpty {
                 LoadingRows(count: 3)
@@ -508,21 +579,23 @@ struct ContentChildrenList: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    ForEach(items) { item in
                         NavigationLink(value: AppRoute.content(item)) {
                             ContentRow(content: item)
-                                .padding(.horizontal, 16)
                         }
                         .buttonStyle(.plain)
-                        if index < items.count - 1 {
-                            Divider().padding(.leading, 66)
+                        if item.id != items.last?.id {
+                            Divider().padding(.leading, 60)
                         }
                     }
                 }
-                .cardSurface(padding: 0, radius: 18)
+                .cardSurface(padding: 0, radius: 14)
             }
         }
         .task(id: parentID) { await load() }
+        .onChange(of: refreshTrigger) { _, _ in
+            Task { await load(force: true) }
+        }
     }
 
     private func load(force: Bool = false) async {
@@ -533,11 +606,12 @@ struct ContentChildrenList: View {
             items = try await model.contents(courseID: course.id, parentID: parentID, force: force)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if !error.isRequestCancellation {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }
-
 
 struct ContentByIDView: View {
     let courseID: String
@@ -552,26 +626,24 @@ struct ContentByIDView: View {
             if let content, let course = model.course(id: courseID) {
                 ContentDetailView(course: course, content: content)
             } else if let errorMessage {
-                VStack(spacing: 14) {
-                    EmptyStateView(
-                        symbol: "exclamationmark.triangle",
-                        title: "无法加载这项内容",
-                        message: errorMessage
-                    )
-                    Button("重试") {
-                        Task { await load(force: true) }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(Theme.accent)
+                EmptyStateView(
+                    symbol: "exclamationmark.triangle",
+                    title: "无法加载这项内容",
+                    message: errorMessage,
+                    actionTitle: "重试"
+                ) {
+                    Task { await load(force: true) }
                 }
                 .padding(24)
             } else {
-                ProgressView("正在加载…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView {
+                    LoadingRows(count: 4)
+                        .padding(20)
+                }
             }
         }
         .background(Theme.canvas)
-        .navigationTitle(content?.title ?? "作业")
+        .navigationTitle(content?.title ?? "加载中")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -584,6 +656,7 @@ struct ContentByIDView: View {
         do {
             content = try await model.client.blackboard.content(courseID: courseID, contentID: contentID)
         } catch {
+            if error.isRequestCancellation { return }
             if let api = error as? APIError, case .notAuthenticated = api {
                 model.expireSession()
             }

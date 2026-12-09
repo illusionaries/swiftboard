@@ -11,10 +11,17 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "system"
 
     @State private var confirmSignOut = false
+    @State private var confirmClearCache = false
     @State private var isClearing = false
+    @State private var isSigningOut = false
     @State private var notificationsEnabled = DeadlineNotificationCenter.isEnabled
     @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
     @State private var notificationBusy = false
+    @State private var testNotificationSent = false
+
+    private static let courseWebURL = URL(string: "https://course.pku.edu.cn")!
+    private static let githubURL = URL(string: "https://github.com/illusionaries/swiftboard")!
+    private static let pku3bURL = URL(string: "https://github.com/sshwy/pku3b")!
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -26,6 +33,13 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 profileCard
+
+                if let error = model.loadError {
+                    ErrorBanner(message: error) {
+                        Task { await model.refreshAll() }
+                    }
+                }
+
                 accountSection
                 appearanceSection
                 dataSection
@@ -33,34 +47,46 @@ struct SettingsView: View {
                 notificationSection
                 aboutSection
                 signOutButton
-                footer
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 16)
-            .padding(.bottom, 44)
-            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, Theme.Layout.pagePadding)
+            .padding(.top, 12)
+            .padding(.bottom, 36)
+            .frame(maxWidth: Theme.Layout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(Theme.canvas)
+        .sensoryFeedback(.selection, trigger: appearance)
         .navigationTitle("我的")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .confirmationDialog("退出登录？", isPresented: $confirmSignOut) {
-            Button("退出登录", role: .destructive) {
-                Task { await model.signOut() }
+        .confirmationDialog("清除缓存并重新加载？", isPresented: $confirmClearCache, titleVisibility: .visible) {
+            Button("清除并刷新", role: .destructive) {
+                isClearing = true
+                Task {
+                    await model.clearCacheAndRefresh()
+                    isClearing = false
+                }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清除本机保存的登录状态与缓存，账号密码会从钥匙串中移除。")
+            Text("将清除本地课程与通知缓存并从教学网重新拉取，已下载的离线回放不会被删除。")
+        }
+        .confirmationDialog("退出登录？", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                isSigningOut = true
+                Task {
+                    await model.signOut()
+                    isSigningOut = false
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将清除本机保存的登录状态、缓存与离线回放，账号密码会从钥匙串中移除。")
         }
         .task {
             await refreshNotificationState()
         }
-        #if os(macOS)
-        .onAppear { MacAppearance.apply(appearance) }
-        .onChange(of: appearance) { _, mode in MacAppearance.apply(mode) }
-        #endif
     }
 
     // MARK: - Profile
@@ -68,40 +94,38 @@ struct SettingsView: View {
     private var profileCard: some View {
         ZStack(alignment: .topTrailing) {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0x741020), Color(hex: 0x9E1B32), Color(hex: 0xB93A4B)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(Theme.heroGradient)
+
             Circle()
                 .fill(.white.opacity(0.06))
                 .frame(width: 190)
                 .offset(x: 60, y: -80)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             HStack(spacing: 15) {
                 if let profile = model.profile {
                     AvatarView(initials: profile.initials, size: 58)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(profile.displayName)
-                            .font(.system(size: 22, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(.white)
                         Text(profile.email.isEmpty ? profile.userName : profile.email)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         HStack(spacing: 6) {
                             Text("学号 \(profile.userName)")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(.white.opacity(0.60))
                             if let role = profile.systemRole, !role.isEmpty, role != "无" {
                                 Text("·")
                                     .foregroundStyle(.white.opacity(0.35))
+                                    .accessibilityHidden(true)
                                 Text(role)
                                     .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .foregroundStyle(.white.opacity(0.60))
                             }
                         }
                     }
@@ -109,24 +133,29 @@ struct SettingsView: View {
                     AcademicMark(size: 40, monochrome: true)
                         .opacity(0.9)
                 } else {
-                    ProgressView().tint(.white)
+                    Circle()
+                        .fill(.white.opacity(0.2))
+                        .frame(width: 58, height: 58)
+                    VStack(alignment: .leading, spacing: 6) {
+                        RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.25)).frame(width: 120, height: 14)
+                        RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.16)).frame(width: 160, height: 10)
+                    }
+                    Spacer()
                 }
             }
             .padding(20)
         }
-        .frame(height: 108)
-        .shadow(color: Theme.accentDeep.opacity(0.2), radius: 14, y: 8)
+        .frame(minHeight: 96)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: Theme.accentDeep.opacity(0.16), radius: 10, y: 5)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Sections
 
     private var accountSection: some View {
-        SettingsGroup(title: "账户") {
-            SettingsValueRow(label: "学号", value: model.profile?.userName ?? "—")
-            divider
-            SettingsValueRow(label: "邮箱", value: model.profile?.email ?? "—")
-            divider
-            SettingsValueRow(label: "最近同步", value: model.lastUpdated.map(SBDate.time) ?? "尚未同步")
+        SettingsGroup(title: "同步") {
+            SettingsValueRow(label: "最近同步", value: model.lastUpdated.map { SBDate.relative($0) } ?? "尚未同步")
             divider
             SettingsValueRow(label: "课程", value: "\(model.courses.count) 门")
         }
@@ -134,39 +163,25 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         SettingsGroup(title: "外观") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 11) {
-                    IconTile(symbol: "circle.lefthalf.filled", tint: Theme.accent, size: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("外观模式")
-                            .font(.subheadline)
-                        Text(currentAppearance.title)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.muted)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        appearanceButton(mode)
-                    }
+            HStack(spacing: 8) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    appearanceButton(mode)
                 }
             }
-            .padding(14)
+            .padding(12)
         }
     }
 
     private func appearanceButton(_ mode: AppearanceMode) -> some View {
         let selected = appearance == mode.rawValue
         return Button {
-            withAnimation(.easeInOut(duration: 0.18)) {
+            withAnimation(.snappy(duration: 0.18)) {
                 appearance = mode.rawValue
             }
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: mode.symbol)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.body.weight(.medium))
                 Text(mode.title)
                     .font(.caption.weight(.medium))
             }
@@ -200,7 +215,8 @@ struct SettingsView: View {
                     symbol: "arrow.clockwise",
                     title: "立即刷新",
                     detail: model.isRefreshing ? "正在同步…" : nil,
-                    tint: Theme.accent
+                    tint: Theme.accent,
+                    accessory: model.isRefreshing ? .loading : .none
                 )
             }
             .buttonStyle(.plain)
@@ -209,22 +225,18 @@ struct SettingsView: View {
             divider
 
             Button {
-                isClearing = true
-                model.clearCache()
-                Task {
-                    await model.refreshAll()
-                    isClearing = false
-                }
+                confirmClearCache = true
             } label: {
                 SettingsActionRow(
                     symbol: "trash",
                     title: "清除缓存并刷新",
                     detail: isClearing ? "正在处理…" : (model.hasCachedData ? "有离线缓存" : nil),
-                    tint: Theme.muted
+                    tint: Theme.muted,
+                    accessory: isClearing ? .loading : .none
                 )
             }
             .buttonStyle(.plain)
-            .disabled(isClearing)
+            .disabled(isClearing || model.isRefreshing)
         }
     }
 
@@ -239,7 +251,8 @@ struct SettingsView: View {
                     detail: model.replayDownloads.items.isEmpty
                         ? "暂无下载"
                         : "\(model.replayDownloads.items.count) 个",
-                    tint: Theme.accent
+                    tint: Theme.accent,
+                    accessory: .chevron
                 )
             }
             .buttonStyle(.plain)
@@ -247,7 +260,8 @@ struct SettingsView: View {
     }
 
     private var notificationSection: some View {
-        SettingsGroup(title: "通知") {
+        let isDenied = notificationAuthorization == .denied
+        return SettingsGroup(title: "通知") {
             HStack(spacing: 11) {
                 IconTile(symbol: "bell", tint: Theme.accent, size: 28)
                 VStack(alignment: .leading, spacing: 3) {
@@ -258,17 +272,21 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 Spacer(minLength: 8)
-                Toggle("", isOn: notificationBinding)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(Theme.accent)
-                    .disabled(notificationBusy)
-                    .accessibilityLabel("作业截止提醒")
+                if notificationBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Toggle("", isOn: notificationBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(Theme.accent)
+                        .disabled(isDenied)
+                        .accessibilityLabel("作业截止提醒")
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
 
-            if notificationAuthorization == .denied {
+            if isDenied {
                 divider
                 Button {
                     openNotificationSettings()
@@ -277,30 +295,38 @@ struct SettingsView: View {
                         symbol: "bell.slash",
                         title: "系统通知权限已关闭",
                         detail: "前往设置",
-                        tint: Theme.muted
+                        tint: Theme.warning,
+                        accessory: .externalLink
                     )
                 }
                 .buttonStyle(.plain)
             } else if notificationsEnabled {
                 divider
                 Button {
-                    Task { await model.deadlineNotifications.sendTestNotification() }
+                    testNotificationSent = true
+                    Task {
+                        await model.deadlineNotifications.sendTestNotification()
+                        try? await Task.sleep(for: .seconds(5))
+                        testNotificationSent = false
+                    }
                 } label: {
                     SettingsActionRow(
                         symbol: "bell.badge",
                         title: "发送测试通知",
-                        detail: "5 秒后",
-                        tint: Theme.accent
+                        detail: testNotificationSent ? "已安排，5 秒后送达" : "5 秒后送达",
+                        tint: Theme.accent,
+                        accessory: .none
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(testNotificationSent)
             }
         }
     }
 
     private var notificationBinding: Binding<Bool> {
         Binding(
-            get: { notificationsEnabled },
+            get: { notificationsEnabled && notificationAuthorization != .denied },
             set: { newValue in
                 notificationsEnabled = newValue
                 notificationBusy = true
@@ -342,30 +368,46 @@ struct SettingsView: View {
             SettingsValueRow(label: "名称", value: "SwiftBoard")
             divider
             Button {
-                openURL(URL(string: "https://course.pku.edu.cn")!)
+                openURL(Self.courseWebURL)
             } label: {
-                SettingsActionRow(symbol: "globe", title: "北京大学教学网", detail: "course.pku.edu.cn", tint: Theme.accent)
+                SettingsActionRow(
+                    symbol: "globe",
+                    title: "北京大学教学网",
+                    detail: "course.pku.edu.cn",
+                    tint: Theme.accent,
+                    accessory: .externalLink
+                )
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(.isLink)
             divider
             Button {
-                openURL(URL(string: "https://github.com/illusionaries/swiftboard")!)
+                openURL(Self.githubURL)
             } label: {
                 SettingsActionRow(
                     symbol: "chevron.left.forwardslash.chevron.right",
                     title: "GitHub 仓库",
                     detail: "illusionaries/swiftboard",
-                    tint: Theme.accent
+                    tint: Theme.accent,
+                    accessory: .externalLink
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(.isLink)
             divider
             Button {
-                openURL(URL(string: "https://github.com/sshwy/pku3b")!)
+                openURL(Self.pku3bURL)
             } label: {
-                SettingsActionRow(symbol: "heart", title: "致谢 pku3b", detail: "Blackboard 接口探索", tint: Color(hex: 0xB3263B))
+                SettingsActionRow(
+                    symbol: "heart",
+                    title: "致谢 pku3b",
+                    detail: "Blackboard 接口探索",
+                    tint: Theme.danger,
+                    accessory: .externalLink
+                )
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(.isLink)
             divider
             VStack(alignment: .leading, spacing: 4) {
                 Text("非官方客户端")
@@ -383,18 +425,16 @@ struct SettingsView: View {
         Button {
             confirmSignOut = true
         } label: {
-            Text("退出登录")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.red.opacity(0.85))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(Color.red.opacity(0.14), lineWidth: 0.8)
-                )
+            HStack(spacing: 8) {
+                if isSigningOut {
+                    ProgressView().controlSize(.small)
+                }
+                Text(isSigningOut ? "正在退出…" : "退出登录")
+            }
+            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DestructiveActionButtonStyle())
+        .disabled(isSigningOut)
     }
 
     private var footer: some View {
@@ -450,7 +490,7 @@ struct SettingsGroup<Content: View>: View {
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(padding: 0, radius: 16)
+            .cardSurface(padding: 0, radius: 14)
         }
     }
 }
@@ -458,30 +498,55 @@ struct SettingsGroup<Content: View>: View {
 struct SettingsValueRow: View {
     let label: String
     let value: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 16) {
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 16) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct SettingsActionRow: View {
+    enum Accessory {
+        case chevron
+        case externalLink
+        case loading
+        case none
+    }
+
     let symbol: String
     let title: String
     var detail: String?
     var tint: Color = Theme.accent
+    var accessory: Accessory = .chevron
 
     var body: some View {
         HStack(spacing: 11) {
@@ -496,12 +561,27 @@ struct SettingsActionRow: View {
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+            switch accessory {
+            case .chevron:
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            case .externalLink:
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            case .loading:
+                ProgressView()
+                    .controlSize(.small)
+            case .none:
+                EmptyView()
+            }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 }
