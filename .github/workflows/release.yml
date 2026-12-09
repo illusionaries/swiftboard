@@ -47,18 +47,25 @@ jobs:
             exit 1
           fi
           VERSION="${RELEASE_TAG#v}"
+          BASE_VERSION="${VERSION%%-*}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
           PROJECT_VERSION="$(awk -F'"' '/^[[:space:]]*MARKETING_VERSION:/ {print $2; exit}' project.yml)"
           if [ -z "$PROJECT_VERSION" ]; then
             echo "Could not read MARKETING_VERSION from project.yml"
             exit 1
           fi
-          if [ "$PROJECT_VERSION" != "$VERSION" ]; then
-            echo "Version mismatch: tag is $VERSION but project.yml MARKETING_VERSION is $PROJECT_VERSION"
+          if [ "$PROJECT_VERSION" != "$VERSION" ] && [ "$PROJECT_VERSION" != "$BASE_VERSION" ]; then
+            echo "Version mismatch: tag is $VERSION (base $BASE_VERSION) but project.yml MARKETING_VERSION is $PROJECT_VERSION"
             echo "Update project.yml, commit, and tag the same version."
             exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Releasing $RELEASE_TAG (version $VERSION, project version verified)"
+          echo "BASE_VERSION=$BASE_VERSION" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
+          echo "Releasing $RELEASE_TAG (version $VERSION, bundle version $BASE_VERSION, prerelease=$IS_PRERELEASE)"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -79,7 +86,7 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            MARKETING_VERSION="$VERSION" \
+            MARKETING_VERSION="$BASE_VERSION" \
             CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             -quiet \
             build
@@ -96,7 +103,7 @@ jobs:
             -derivedDataPath .build/release-ios \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            MARKETING_VERSION="$VERSION" \
+            MARKETING_VERSION="$BASE_VERSION" \
             CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             -quiet \
             build
@@ -148,16 +155,23 @@ jobs:
             "dist/SHA256SUMS.txt"
           )
 
+          EXTRA_FLAGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; uploading assets with --clobber."
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
           elif git rev-parse "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              "${EXTRA_FLAGS[@]}" \
               --verify-tag \
               --title "SwiftBoard $RELEASE_TAG" \
               --notes-file /tmp/swiftboard-release-notes.md
           else
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              "${EXTRA_FLAGS[@]}" \
               --target "$GITHUB_SHA" \
               --title "SwiftBoard $RELEASE_TAG" \
               --notes-file /tmp/swiftboard-release-notes.md

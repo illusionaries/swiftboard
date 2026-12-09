@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+## [1.1.0-alpha.1] - 2026-12-09
+
+### 新增
+
+- 侧边栏新增本学期课程快速入口与「离线回放」独立分区，切换课程时保留当前分页（内容/回放/通知/成绩/信息）。
+- macOS 设置窗口（`⌘,`）改用原生分组标签页（通用、通知、离线与缓存、账户、关于），并与侧边栏底部个人卡片统一入口。
+- 首页即将截止卡片与截止提醒本地通知支持直达对应作业详情页；超过 4 项待办支持展开查看全部。
+- 课程页支持原生搜索（`⌘F`）与网格/列表视图切换；通知页支持按日期分组（今天、最近 7 天、更早）与原生搜索。
+- 作业详情页新增提交状态摘要卡片，作业提交页支持拖放文件上传（macOS / iPad），iOS 文稿扫描改为后台生成 PDF。
+- 课程回放支持记住上次播放进度（续播提示与从头播放），回放列表可直接一键下载，离线回放删除前增加确认弹窗。
+- 成绩页新增本学期成绩总览卡片，按课程展示真实加载失败状态与重试入口；成绩项使用圆形得分环替代长条进度条。
+
+### 变更
+
+- 统一全应用设计语言：收敛圆角与间距、统一各页面最大内容宽度、建立清晰的四级字体层级、补充深色模式自适应状态色。
+- 优化 `HTMLView` 排版与自适应高度，消除作业说明双层边框与嵌套滚动，并改用系统无衬线字体。
+- 缓存 `SBDate` 日期格式化器（`Date.FormatStyle`），消除列表滚动中的重复 `DateFormatter` 创建。
+- 移除多处冗余状态标签与提示文案，精简界面噪音；清除缓存改为安全刷新流程并增加确认提示。
+- Release workflow 支持 SemVer 预发布 tag（自动标记 GitHub Pre-release）。
+
+### 修复
+
+- 修复侧边栏切换课程时部分分页内容不刷新的问题。
+- 修复 SwiftUI 视图切换导致的任务取消被误报为「请求已取消」错误横幅的问题。
+- 修复 `GradesView` 在非有限分数下可能显示 `nan` 的问题。
+- 修复登录页验证码/动态口令切换无动画、焦点链路不完整以及 macOS 密码显示切换丢失焦点的问题。
+
 ## [1.0.2] - 2026-12-08
 
 ### 变更
@@ -64,7 +91,8 @@
 - iOS 端导出为 TS（受 AVFoundation 限制），macOS 导出 MP4。
 - 暂不支持 Widget、后台推送、新公告实时提醒、多文件提交、小组作业和在线测试。
 
-[Unreleased]: https://github.com/illusionaries/swiftboard/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/illusionaries/swiftboard/compare/v1.1.0-alpha.1...HEAD
+[1.1.0-alpha.1]: https://github.com/illusionaries/swiftboard/compare/v1.0.2...v1.1.0-alpha.1
 [1.0.2]: https://github.com/illusionaries/swiftboard/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/illusionaries/swiftboard/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/illusionaries/swiftboard/releases/tag/v1.0.0
